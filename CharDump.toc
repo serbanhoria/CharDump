@@ -1,9 +1,10 @@
 ## Interface: 16001
 ## Title: CharDump
-## Version: 9
+## Version: 10
 ## IconTexture: Interface\Icons\INV_Misc_Note_01
 ## AddonCompartmentFunc: CharDump_OnAddonCompartmentClick
 ## Notes: Saves your character to a file and builds a list of bag items you can delete. /chardump, /chardump list
 ## OptionalDeps: QuestieDB, Questie
 ## SavedVariables: CharDumpDB, CharDumpDeleteList, CharDumpSettings
+CharDumpData.lua
 CharDump.lua

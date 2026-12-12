@@ -30,21 +30,28 @@ it. Each character gets its own list.
 
 ### The delete list
 
-If [Questie](https://github.com/Questie/Questie) is installed, CharDump looks every item up in
-**QuestieDB**, the quest and item database that comes with it, and checks each quest that uses the
-item against your character:
+CharDump looks every bag, bank and keyring item up in two quest databases and checks each quest
+that uses the item against your character:
+
+1. **Built in: CMaNGOS Classic-DB.** Every original Classic quest and the items it needs, uses,
+   hands out or is started by. Shipped with CharDump in `CharDumpData.lua`, so it works without any
+   other addon.
+2. **Live: QuestieDB**, if [Questie](https://github.com/Questie/Questie) is installed. Also covers
+   the new WoW Forever quests, and updates whenever you update Questie.
+
+When both know an item, the more careful answer wins: an item is only safe when every quest either
+database knows for it is finished, or is not for your race or class.
 
 | Section | Meaning |
 |---|---|
-| **Safe to delete** | Every quest that uses the item is finished, or is not for your race or class. The reason is shown next to the item. |
+| **Safe to delete** | Every quest that uses the item is finished, or is not for your race or class. The reason and the database are shown next to the item. |
 | **Grey junk** | Grey-quality items: sell them to a vendor. |
 | **Sell, don't delete** | Recipes, cards and old gear that are worth money. |
-| **Check first** | A quest you haven't done yet still uses the item, or the item starts one. |
+| **Check first** | A quest you haven't done yet still uses the item, or the item starts one, or it is a WoW Forever item neither database knows. |
 | **Keep** | The item is needed for a quest in your quest log. |
 
-Without Questie, CharDump falls back to basic rules: a short hand-checked list of old quest
-leftovers, plus quest items that are not named in your current quests. The list says which mode it
-used. Keep Questie and QuestieDB up to date for the most accurate results.
+Crafting materials and consumables are only ever marked **Keep** (when a quest in your log needs
+them), never safe: many repeatable turn-in quests accept them.
 
 ### Delete list as a text file on your Desktop
 
@@ -72,6 +79,29 @@ Windows may show a "protect your PC" warning the first time: click *More info*, 
 | File | Purpose |
 |---|---|
 | `CharDump.toc` | Addon manifest (Interface 16001 = WoW Forever) |
+| `CharDumpData.lua` | Built-in quest database, generated from CMaNGOS Classic-DB |
 | `CharDump.lua` | The addon |
 | `Make-DeleteList.ps1` | Desktop helper (PowerShell) |
 | `*.bat` | Double-click launchers for the helper |
+| `tools/build_cmangos_data.py` | Rebuilds `CharDumpData.lua` |
+
+## Rebuilding the built-in database
+
+1. Clone [cmangos/classic-db](https://github.com/cmangos/classic-db) and load it into MariaDB or
+   MySQL: `Full_DB/*.sql.gz` first, then every file in `Updates/` in numeric order.
+2. Run:
+   ```bash
+   python3 tools/build_cmangos_data.py --mysql "mariadb -uroot" --db classicmangos \
+       --source "CMaNGOS classic-db <commit>" > CharDumpData.lua
+   ```
+
+## License and credits
+
+CharDump is released under the **GNU General Public License v3** (see `LICENSE`).
+
+- Quest data in `CharDumpData.lua` comes from [CMaNGOS Classic-DB](https://github.com/cmangos/classic-db),
+  released under the GPL v3. Its license and copyright notice are in `licenses/`.
+- Live quest data comes from [QuestieDB](https://github.com/Questie/QuestieDB) when it is installed;
+  CharDump reads it through QuestieDB's public interface and does not include any of its data.
+- World of Warcraft content and materials are trademarks and copyrights of Blizzard or its
+  licensors. CharDump is a free, non-commercial fan project and is not affiliated with Blizzard.

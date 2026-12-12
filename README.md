@@ -52,7 +52,9 @@ CharDump is also in the game's addon menu next to the minimap.
 
 ### The cleanup window
 
-Items are grouped in sections you can fold, with icons and quality colors. Hover a row for the item
+Items in your bags are grouped in sections you can fold, with icons and quality colors. Items in your
+bank have their own foldable **In your bank** section at the bottom, with each item's verdict and the
+time the bank was last checked (the game only lets addons read the bank while it is open). Hover a row for the item
 tooltip, Shift-click to link it in chat. **Sell junk** sells grey items while a vendor is open, 12 per
 click so you can buy any back. **Copy as text** shows the plain list for Ctrl+C.
 

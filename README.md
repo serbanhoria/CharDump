@@ -29,7 +29,7 @@ To build the zip locally, run `tools/package.sh`.
 
 | Action | What it does |
 |---|---|
-| Minimap button, left-click | Show or hide the delete list |
+| Minimap button, left-click | Show or hide the cleanup window |
 | Minimap button, right-click | Save your character snapshot (then `/reload` to write it to disk) |
 | Minimap button, drag | Move the button around the minimap |
 | `/chardump` | Save your character snapshot |
@@ -37,6 +37,24 @@ To build the zip locally, run `tools/package.sh`.
 | `/chardump minimap` | Hide or show the minimap button |
 
 CharDump is also in the game's addon menu next to the minimap.
+
+### In your bags
+
+- **Bag icons:** items get a small corner icon: red X = safe to delete, gold coin = sell,
+  yellow ? = check first, ! = keep for a quest in your log. With
+  [Baganator](https://www.curseforge.com/wow/addons/baganator) the icon is a Baganator corner widget
+  (move or turn it off under Baganator's *Icons* settings) and grey junk keeps Baganator's own coin.
+  Without Baganator the icons go on the game's own bags.
+- **Tooltips:** hover any item you own (bags, bank, chat links) to see its CharDump verdict and the quest
+  reason.
+- **Baganator button:** a CharDump button at the bottom of the backpack opens the cleanup list; the
+  number on it is safe-to-delete + grey junk.
+
+### The cleanup window
+
+Items are grouped in sections you can fold, with icons and quality colors. Hover a row for the item
+tooltip, Shift-click to link it in chat. **Sell junk** sells grey items while a vendor is open, 12 per
+click so you can buy any back. **Copy as text** shows the plain list for Ctrl+C.
 
 The bank can only be read while it is open: open your bank once and CharDump remembers
 it. Each character gets its own list.

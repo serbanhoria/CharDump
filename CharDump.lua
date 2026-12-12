@@ -50,7 +50,7 @@ end
 local function snapshot()
   local d = CharDumpDB[key()] or {}
   d.time = date("%Y-%m-%d %H:%M")
-  d.version = 12
+  d.version = 13
   d.name = UnitName("player")
   d.realm = GetRealmName()
   d.level = UnitLevel("player")
@@ -405,7 +405,7 @@ local function cmRefs(itemId)
   local refs = {}
   for _, q in ipairs(CM.itemQuests[itemId] or {}) do refs[q] = "used" end
   local sq = CM.itemStarts[itemId]
-  if sq then refs[sq] = refs[sq] or "starts" end
+  if sq then refs[sq] = "starts" end
   return refs
 end
 
@@ -435,7 +435,7 @@ local function qdbRefs(itemId)
   local refs = {}
   for q, why in pairs(itemQuests[itemId] or {}) do refs[q] = why end
   local sq = try(lib.Item.startQuest, itemId)
-  if type(sq) == "number" and sq > 0 then refs[sq] = refs[sq] or "starts" end
+  if type(sq) == "number" and sq > 0 then refs[sq] = "starts" end
   for _, q in ipairs(try(lib.Item.relatedQuests, itemId) or {}) do refs[q] = refs[q] or "used" end
   return refs
 end
@@ -469,11 +469,15 @@ local function dbVerdict(itemId)
   local fromCM, fromQDB = cmRefs(itemId), qdbRefs(itemId)
   local refs, cmHas, qdbHas = {}, false, false
   for q, why in pairs(fromCM or {}) do refs[q] = why; cmHas = true end
-  for q, why in pairs(fromQDB or {}) do refs[q] = refs[q] or why; qdbHas = true end
+  for q, why in pairs(fromQDB or {}) do
+    if why == "starts" or not refs[q] then refs[q] = why end -- "this item starts it" wins
+    qdbHas = true
+  end
   if next(refs) == nil then return nil end
   local used = (cmHas and qdbHas and "CMaNGOS + QuestieDB") or (cmHas and "CMaNGOS") or "QuestieDB"
 
   local active, open, closed = {}, {}, {}
+  local quests = {}
   for q, why in pairs(refs) do
     local st = gameStatus(q)
     if not st then
@@ -488,6 +492,7 @@ local function dbVerdict(itemId)
         for _, v in ipairs(views) do if v ~= "unavailable" then st = "open" end end
       end
     end
+    table.insert(quests, { id = q, label = nameOf(q), status = st, starts = (why == "starts") })
     if st == "active" then table.insert(active, nameOf(q))
     elseif st == "open" then table.insert(open, nameOf(q) .. (why == "starts" and ", this item starts it" or ""))
     else table.insert(closed, nameOf(q) .. (st == "done" and " - done" or " - not for you")) end
@@ -499,9 +504,14 @@ local function dbVerdict(itemId)
     return out
   end
   active, open, closed = uniq(active), uniq(open), uniq(closed)
-  if #active > 0 then return "keep", "needed for " .. table.concat(active, ", "), used end
-  if #open > 0 then return "check", "still used by a quest you haven't done: " .. table.concat(open, ", "), used end
-  return "safe", "its quests are finished: " .. table.concat(closed, ", "), used
+  local order = { active = 1, open = 2, done = 3, unavailable = 4 }
+  table.sort(quests, function(a, b)
+    if order[a.status] ~= order[b.status] then return order[a.status] < order[b.status] end
+    return a.label < b.label
+  end)
+  if #active > 0 then return "keep", "needed for " .. table.concat(active, ", "), used, quests end
+  if #open > 0 then return "check", "still used by a quest you haven't done: " .. table.concat(open, ", "), used, quests end
+  return "safe", "its quests are finished: " .. table.concat(closed, ", "), used, quests
 end
 
 local function myList()
@@ -510,7 +520,7 @@ end
 
 -- Result of the last scan, used by the window, tooltips and bag icons
 local groups = { safe = {}, junk = {}, sell = {}, check = {}, keep = {} }
-local verdictById = {} -- [itemId] = { kind = "safe" | "junk" | "sell" | "check" | "keep", why = "..." }
+local verdictById = {} -- [itemId] = { kind = "safe" | "junk" | "sell" | "check" | "keep", why = "...", quests = {...} }
 local listInfo         -- { checked, db, lines } once a scan has run
 local onListChanged    -- set further down: refreshes the window and bag icons
 
@@ -563,11 +573,12 @@ local function buildDeleteList()
       table.insert(g.bank, { id = it.id, name = it.name, count = it.counts.bank, quality = it.quality,
         where = "bank", why = why, kind = kind })
     end
-    byId[it.id] = { kind = kind, why = why }
+    byId[it.id] = { kind = kind, why = why, quests = it.quests }
   end
   for _, it in ipairs(order) do
-    local verdict, why, used = nil, nil, nil
-    if not KEEP[it.id] then verdict, why, used = dbVerdict(it.id) end
+    local verdict, why, used, quests = nil, nil, nil, nil
+    if not KEEP[it.id] then verdict, why, used, quests = dbVerdict(it.id) end
+    it.quests = quests
     if why then why = why .. " [" .. used .. "]" end
     local knownToCM = CM and it.id <= (CM.maxItemId or 0)
     local cls = classOf(it.id)
@@ -791,12 +802,202 @@ local function sellJunk()
   end
 end
 
+
+-- ---------------------------------------------------------------------------
+-- Right-click an item in the window: the quests it is connected to
+-- ---------------------------------------------------------------------------
+local STATUS_TEXT = {
+  active      = "|cff73bfffin your quest log|r",
+  open        = "|cffff8c33not done yet|r",
+  done        = "|cff66ff66done|r",
+  unavailable = "|cff999999not for your race or class|r",
+}
+
+local areaToUiMap -- [areaId] = uiMapId, from QuestieDB's zone tables
+local function uiMapFor(areaId)
+  if areaToUiMap == nil then
+    areaToUiMap = false
+    local lib = getQDB()
+    local zdb = lib and lib.Support and lib.Support.Get and try(lib.Support.Get, "ZoneDB")
+    local src = zdb and zdb.private and zdb.private.areaIdToUiMapId
+    if type(src) == "string" and loadstring then
+      local fn = loadstring(src)
+      local ok, t = pcall(fn or error)
+      if ok and type(t) == "table" then areaToUiMap = t end
+    elseif type(src) == "table" then
+      areaToUiMap = src
+    end
+  end
+  return areaToUiMap and areaToUiMap[areaId] or nil
+end
+
+local function zoneName(areaId, uiMapId)
+  local info = uiMapId and C_Map and C_Map.GetMapInfo and try(C_Map.GetMapInfo, uiMapId)
+  if info and info.name then return info.name end
+  local area = C_Map and C_Map.GetAreaInfo and try(C_Map.GetAreaInfo, areaId)
+  return area or ("zone " .. tostring(areaId))
+end
+
+-- Where a quest starts, from QuestieDB: { who, areaId, uiMapId, zone, x, y } or nil
+local function questStart(q)
+  local lib = indexState == "ready" and getQDB()
+  if not lib then return nil end
+  local sb = try(lib.Quest.startedBy, q)
+  if type(sb) ~= "table" then return nil end
+  local function first(entity, ids)
+    for _, id in ipairs(ids or {}) do
+      local who = try(lib[entity].name, id)
+      local spawns = try(lib[entity].spawns, id)
+      for areaId, coords in pairs(spawns or {}) do
+        local c = coords[1]
+        if c then
+          local uiMapId = uiMapFor(areaId)
+          return { who = who or ("#" .. id), areaId = areaId, uiMapId = uiMapId, zone = zoneName(areaId, uiMapId),
+            x = c[1], y = c[2], inside = (c[1] or 0) < 0 }
+        end
+      end
+      if who then return { who = who } end
+    end
+  end
+  local start = first("Npc", sb[1]) or first("Object", sb[2])
+  if not start and sb[3] and sb[3][1] then
+    local getInfo = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+    start = { who = (getInfo and try(getInfo, sb[3][1])) or ("item #" .. sb[3][1]), byItem = true }
+  end
+  return start
+end
+
+local function startText(st)
+  if not st then return nil end
+  if st.byItem then return "Starts from the item " .. st.who end
+  if not st.zone then return "Quest giver: " .. st.who end
+  if st.inside then return string.format("Quest giver: %s, inside %s", st.who, st.zone) end
+  return string.format("Quest giver: %s, %s (%.0f, %.0f)", st.who, st.zone, st.x or 0, st.y or 0)
+end
+
+local function blockedHere()
+  if InCombatLockdown and InCombatLockdown() then
+    print("|cff00ff00CharDump:|r not during combat - try again after the fight.")
+    return true
+  end
+  -- Opening the quest log or map from addon code crashes WoW Forever in controller mode (found by Questie)
+  if InputUtil and InputUtil.IsGamepadUIEnabled and try(InputUtil.IsGamepadUIEnabled) then
+    print("|cff00ff00CharDump:|r not available in controller mode - open it with your controller.")
+    return true
+  end
+  return false
+end
+
+local function openMap(uiMapId)
+  if not uiMapId then return end
+  if C_Map and C_Map.OpenWorldMap then
+    pcall(C_Map.OpenWorldMap, uiMapId)
+  elseif WorldMapFrame then
+    if not WorldMapFrame:IsShown() then pcall(ShowUIPanel or function(f) f:Show() end, WorldMapFrame) end
+    pcall(WorldMapFrame.SetMapID, WorldMapFrame, uiMapId)
+  end
+end
+
+-- Same steps Questie uses on WoW Forever: select the quest, then let the game open its map.
+local function openInQuestLog(q)
+  if blockedHere() then return end
+  local QL = C_QuestLog or {}
+  if QL.SetSelectedQuest then
+    pcall(QL.SetSelectedQuest, q)
+    local uiMapId = GetQuestUiMapID and try(GetQuestUiMapID, q)
+    if (not uiMapId or uiMapId == 0) and QL.GetNextWaypoint then uiMapId = try(QL.GetNextWaypoint, q) end
+    if not uiMapId or uiMapId == 0 then uiMapId = C_Map and C_Map.GetBestMapForUnit and try(C_Map.GetBestMapForUnit, "player") end
+    openMap(uiMapId)
+  elseif QuestLogFrame and GetQuestLogIndexByID and QuestLog_SetSelection then
+    local index = try(GetQuestLogIndexByID, q)
+    if index and index > 0 then
+      pcall(ShowUIPanel, QuestLogFrame)
+      pcall(QuestLog_SetSelection, index)
+    end
+  end
+end
+
+local function showStartOnMap(st)
+  if blockedHere() then return end
+  openMap(st.uiMapId)
+end
+
+local function pinStart(st, title)
+  if TomTom and TomTom.AddWaypoint then
+    pcall(TomTom.AddWaypoint, TomTom, st.uiMapId, st.x / 100, st.y / 100, { title = title })
+    print("|cff00ff00CharDump:|r TomTom arrow set to " .. title .. ".")
+  elseif C_Map and C_Map.SetUserWaypoint and UiMapPoint and UiMapPoint.CreateFromCoordinates then
+    local ok = pcall(C_Map.SetUserWaypoint, UiMapPoint.CreateFromCoordinates(st.uiMapId, st.x / 100, st.y / 100))
+    if ok and C_SuperTrack and C_SuperTrack.SetSuperTrackedUserWaypoint then pcall(C_SuperTrack.SetSuperTrackedUserWaypoint, true) end
+    print("|cff00ff00CharDump:|r " .. (ok and "map pin placed at " or "couldn't place a map pin for ") .. title .. ".")
+  end
+end
+
+local function canPin()
+  return (TomTom and TomTom.AddWaypoint) or (C_Map and C_Map.SetUserWaypoint and UiMapPoint and UiMapPoint.CreateFromCoordinates)
+end
+
+local function linkQuest(q, label)
+  local name = label:gsub(" %(lvl %d+%)$", "")
+  local lvl = tonumber(label:match("%(lvl (%d+)%)$")) or 0
+  local link = string.format("|cffffff00|Hquest:%d:%d|h[%s]|h|r", q, lvl, name)
+  if not (ChatEdit_InsertLink and ChatEdit_InsertLink(link)) and ChatFrame_OpenChat then ChatFrame_OpenChat(link) end
+end
+
+local MAX_QUESTS = 15
+
+-- Plain-text version, used in chat when the game has no context menus
+local function printQuests(itemName, v)
+  print("|cff00ff00CharDump:|r " .. itemName .. (v.quests and #v.quests > 0 and " is connected to:" or " - no connected quest found."))
+  for i, q in ipairs(v.quests or {}) do
+    if i > MAX_QUESTS then print("  ... and " .. (#v.quests - MAX_QUESTS) .. " more") break end
+    local st = q.status ~= "done" and questStart(q.id)
+    print("  " .. q.label .. " - " .. STATUS_TEXT[q.status] .. (st and ("  (" .. startText(st) .. ")") or ""))
+  end
+end
+
+local function openQuestMenu(owner, itemId, itemName)
+  local v = verdictById[itemId]
+  if not v then return end
+  if not (MenuUtil and MenuUtil.CreateContextMenu) then printQuests(itemName, v) return end
+  MenuUtil.CreateContextMenu(owner, function(_, root)
+    root:CreateTitle(itemName)
+    local quests = v.quests or {}
+    if #quests == 0 then
+      root:CreateTitle("|cff999999No quest in the databases uses this item.|r")
+      if v.why then root:CreateTitle("|cff999999" .. v.why .. "|r") end
+      return
+    end
+    for i, q in ipairs(quests) do
+      if i > MAX_QUESTS then
+        root:CreateTitle(string.format("|cff999999... and %d more|r", #quests - MAX_QUESTS))
+        break
+      end
+      local sub = root:CreateButton(q.label .. " - " .. STATUS_TEXT[q.status] .. (q.starts and " |cff999999(this item starts it)|r" or ""))
+      if q.status == "active" then
+        sub:CreateButton("Open in quest log", function() openInQuestLog(q.id) end)
+      elseif q.status ~= "done" then
+        local st = questStart(q.id)
+        if st then
+          sub:CreateTitle(startText(st))
+          if st.uiMapId and not st.inside then
+            sub:CreateButton("Show on map", function() showStartOnMap(st) end)
+            if canPin() then sub:CreateButton("Set a waypoint", function() pinStart(st, st.who) end) end
+          end
+        else
+          sub:CreateTitle("|cff999999Quest giver location needs Questie.|r")
+        end
+      end
+      sub:CreateButton("Link quest in chat", function() linkQuest(q.id, q.label) end)
+    end
+  end)
+end
 -- ---------------------------------------------------------------------------
 -- The cleanup window
 -- ---------------------------------------------------------------------------
 local listWin
 local renderList
-local LIST_HINT = "Hover for details, Shift-click to link"
+local LIST_HINT = "Right-click an item for its quests"
 
 local function makeHeader(parent)
   local h = CreateFrame("Button", nil, parent)
@@ -851,11 +1052,16 @@ local function makeRow(parent)
     if not self.id or self.id == 0 then return end
     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
     GameTooltip:SetItemByID(self.id) -- the tooltip hook adds the full CharDump reason
+    GameTooltip:AddLine("|cffffff00Right-click:|r connected quests  |cffffff00Shift-click:|r link", 0.8, 0.8, 0.8)
     GameTooltip:Show()
   end)
   r:SetScript("OnLeave", function() GameTooltip:Hide() end)
-  r:SetScript("OnClick", function(self)
-    if self.id and self.id ~= 0 and IsModifiedClick("CHATLINK") then
+  r:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+  r:SetScript("OnClick", function(self, button)
+    if not self.id or self.id == 0 then return end
+    if button == "RightButton" then
+      openQuestMenu(self, self.id, self.itemName or "")
+    elseif IsModifiedClick("CHATLINK") then
       local getInfo = (C_Item and C_Item.GetItemInfo) or GetItemInfo
       local link = select(2, try(getInfo, self.id))
       if link then ChatEdit_InsertLink(link) end
@@ -902,6 +1108,7 @@ renderList = function()
     local r = w.rows[nr] or makeRow(w.content)
     w.rows[nr] = r
     r.id = e.id
+    r.itemName = e.name
     r:ClearAllPoints()
     r:SetPoint("TOPLEFT", 0, -y)
     r:SetWidth(width)
@@ -1234,7 +1441,7 @@ local function saveCharacter()
   pcall(buildDeleteList)
   local ok, err = pcall(snapshot)
   if ok then
-    print("|cff00ff00CharDump v12:|r saved (" .. #(CharDumpDB[key()].quests or {}) .. " quests). Now type /reload so the file is written to disk.")
+    print("|cff00ff00CharDump v13:|r saved (" .. #(CharDumpDB[key()].quests or {}) .. " quests). Now type /reload so the file is written to disk.")
   else
     print("|cffff0000CharDump error:|r " .. tostring(err))
   end

@@ -52,6 +52,17 @@ CharDump is also in the game's addon menu next to the minimap.
 
 ### The cleanup window
 
+**Right-click any item** in the window to see the quests it is connected to, each with its level and
+your status: in your quest log, not done yet, done, or not for your race or class. From there:
+
+- **Open in quest log** for a quest you have (selects it and opens its map).
+- **Quest giver** name, zone and coordinates for a quest you haven't done, with **Show on map** and
+  **Set a waypoint** (a TomTom arrow if TomTom is installed, otherwise the game's map pin).
+- **Link quest in chat**.
+
+Quest giver locations come from QuestieDB, so they need Questie. Opening the quest log or map is
+skipped during combat and in controller mode, where it can break the map or crash WoW Forever.
+
 Items in your bags are grouped in sections you can fold, with icons and quality colors. Items in your
 bank have their own foldable **In your bank** section at the bottom, with each item's verdict and the
 time the bank was last checked (the game only lets addons read the bank while it is open). Hover a row for the item

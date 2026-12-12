@@ -1,10 +1,15 @@
 name: Release
 
-# Push a tag like v10 and this builds CharDump.zip and publishes it as a GitHub release.
+# Publishes CharDump.zip as a GitHub release named after "## Version:" in CharDump.toc.
+# Runs when CharDump.toc (or this workflow) changes on main, and from the Actions tab
+# ("Run workflow"). If a release for that version already exists, nothing happens.
 on:
   push:
-    tags:
-      - "v*"
+    branches: [main]
+    paths:
+      - CharDump.toc
+      - .github/workflows/release.yml
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -15,10 +20,30 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Read the version from CharDump.toc
+        id: version
+        run: |
+          v="$(grep -m1 '^## Version:' CharDump.toc | sed 's/^## Version:[[:space:]]*//' | tr -d '\r')"
+          test -n "$v"
+          echo "tag=v$v" >> "$GITHUB_OUTPUT"
+          echo "Version: v$v"
+
+      - name: Skip if this version is already released
+        id: exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "${{ steps.version.outputs.tag }}" >/dev/null 2>&1; then
+            echo "Release ${{ steps.version.outputs.tag }} already exists, nothing to do."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Build CharDump.zip
-        run: tools/package.sh "$GITHUB_REF_NAME" CharDump.zip
+        if: steps.exists.outputs.skip != 'true'
+        run: tools/package.sh HEAD CharDump.zip
 
       - name: Check the zip has one CharDump folder with the addon files
+        if: steps.exists.outputs.skip != 'true'
         run: |
           unzip -l CharDump.zip
           test "$(unzip -Z1 CharDump.zip | cut -d/ -f1 | sort -u)" = "CharDump"
@@ -27,11 +52,14 @@ jobs:
           unzip -Z1 CharDump.zip | grep -qx "CharDump/CharDumpData.lua"
 
       - name: Publish the release
+        if: steps.exists.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
         run: |
-          gh release create "$GITHUB_REF_NAME" CharDump.zip \
-            --title "CharDump $GITHUB_REF_NAME" \
+          gh release create "$TAG" CharDump.zip \
+            --target "$GITHUB_SHA" \
+            --title "CharDump $TAG" \
             --notes "## Install
 
           1. Download **CharDump.zip** below (not \"Source code\").

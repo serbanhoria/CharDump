@@ -19,9 +19,11 @@ data is kept: it lives in the `WTF` folder, not in the addon folder.
 
 ### Publishing a new version (maintainers)
 
-Push a tag that starts with `v`, for example `git tag v11 && git push origin v11`. The
+Raise `## Version:` in `CharDump.toc` and push to `main`. The
 [Release workflow](.github/workflows/release.yml) builds `CharDump.zip` with `tools/package.sh`,
-checks it, and publishes the release. To build the zip locally, run `tools/package.sh`.
+checks it, and publishes it as release `v<version>`. It can also be started by hand from the
+**Actions** tab (Release, then **Run workflow**); a version that is already released is skipped.
+To build the zip locally, run `tools/package.sh`.
 
 ## Use
 

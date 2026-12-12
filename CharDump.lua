@@ -653,7 +653,9 @@ end
 
 local function vendorPrice(id)
   local getInfo = (C_Item and C_Item.GetItemInfo) or GetItemInfo
-  return (getInfo and select(11, try(getInfo, id))) or 0
+  if not getInfo then return 0 end
+  local r = { pcall(getInfo, id) } -- not try(): it only passes on 8 values, the price is the 11th
+  return (r[1] and r[12]) or 0
 end
 
 local function money(copper)

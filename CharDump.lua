@@ -50,7 +50,7 @@ end
 local function snapshot()
   local d = CharDumpDB[key()] or {}
   d.time = date("%Y-%m-%d %H:%M")
-  d.version = 11
+  d.version = 12
   d.name = UnitName("player")
   d.realm = GetRealmName()
   d.level = UnitLevel("player")
@@ -524,7 +524,8 @@ local function buildDeleteList()
   local keyItems = scanContainers(KEYRING)
   if bankOpen then
     local b = scanContainers(BANK_BAGS)
-    if #b > 0 then me.bankScan = b; me.bankTime = date("%Y-%m-%d %H:%M") end
+    -- An empty result only counts when the bank is readable (it can come back empty while it loads).
+    if #b > 0 or (try(numSlots, -1) or 0) > 0 then me.bankScan = b; me.bankTime = date("%Y-%m-%d %H:%M") end
   end
 
   local items, order = {}, {}
@@ -532,11 +533,12 @@ local function buildDeleteList()
     for _, e in ipairs(list or {}) do
       local it = items[e.id]
       if not it then
-        it = { id = e.id, name = e.name, count = 0, quality = e.quality, where = {}, whereOrder = {} }
+        it = { id = e.id, name = e.name, count = 0, quality = e.quality, where = {}, whereOrder = {}, counts = {} }
         items[e.id] = it
         table.insert(order, it)
       end
       it.count = it.count + (e.count or 1)
+      it.counts[where] = (it.counts[where] or 0) + (e.count or 1)
       it.startsQuest = it.startsQuest or e.startsQuest
       it.isQuestItem = it.isQuestItem or e.isQuestItem
       if not it.where[where] then it.where[where] = true; table.insert(it.whereOrder, where) end
@@ -546,11 +548,21 @@ local function buildDeleteList()
   add(keyItems, "keyring")
   add(me.bankScan, "bank")
 
-  local g = { safe = {}, junk = {}, sell = {}, check = {}, keep = {} }
+  local g = { safe = {}, junk = {}, sell = {}, check = {}, keep = {}, bank = {} }
   local byId = {}
   local function put(kind, it, why)
-    table.insert(g[kind], { id = it.id, name = it.name, count = it.count, quality = it.quality,
-      where = table.concat(it.whereOrder, " + "), why = why })
+    local carried, places = 0, {}
+    for _, w in ipairs(it.whereOrder) do
+      if w ~= "bank" then carried = carried + (it.counts[w] or 0); table.insert(places, w) end
+    end
+    if carried > 0 then
+      table.insert(g[kind], { id = it.id, name = it.name, count = carried, quality = it.quality,
+        where = table.concat(places, " + "), why = why, kind = kind })
+    end
+    if (it.counts.bank or 0) > 0 then
+      table.insert(g.bank, { id = it.id, name = it.name, count = it.counts.bank, quality = it.quality,
+        where = "bank", why = why, kind = kind })
+    end
     byId[it.id] = { kind = kind, why = why }
   end
   for _, it in ipairs(order) do
@@ -585,6 +597,13 @@ local function buildDeleteList()
       put("check", it, "quest item, not named in your current quests")
     end
   end
+
+  -- bank list: grouped by verdict, in the same order as the bag sections
+  local rank = { safe = 1, junk = 2, sell = 3, check = 4, keep = 5 }
+  table.sort(g.bank, function(a, b)
+    if rank[a.kind] ~= rank[b.kind] then return rank[a.kind] < rank[b.kind] end
+    return a.name < b.name
+  end)
 
   local checked, dbLine
   if me.bankScan then
@@ -624,11 +643,29 @@ local function buildDeleteList()
   section("SELL, DON'T DELETE:", "sell")
   section("CHECK FIRST:", "check")
   section("KEEP - needed for a quest in your log:", "keep")
-  if #g.safe + #g.junk + #g.sell + #g.check == 0 then table.insert(lines, "Nothing to clean up - looking good!") end
+  if #g.safe + #g.junk + #g.sell + #g.check == 0 then
+    table.insert(lines, "Nothing to clean up in your bags - looking good!")
+    table.insert(lines, "")
+  end
+  if me.bankScan then
+    table.insert(lines, "IN YOUR BANK (last checked " .. (me.bankTime or "?") .. "):")
+    if #g.bank == 0 then table.insert(lines, "  Nothing to clean up in your bank.") end
+    local label = { safe = "Safe to delete", junk = "Grey junk", sell = "Sell", check = "Check first", keep = "Keep" }
+    for _, e in ipairs(g.bank) do
+      table.insert(lines, "  - [" .. label[e.kind] .. "] " .. e.name .. (e.count > 1 and (" x" .. e.count) or "")
+        .. (e.kind ~= "junk" and ("  (" .. e.why .. ")") or ""))
+    end
+  else
+    table.insert(lines, "IN YOUR BANK: not checked yet - open your bank once.")
+  end
 
-  groups, verdictById, listInfo = g, byId, { checked = checked, db = dbLine, lines = lines }
+  local bankTodo = 0
+  for _, e in ipairs(g.bank) do if e.kind ~= "keep" then bankTodo = bankTodo + 1 end end
+  groups, verdictById = g, byId
+  listInfo = { checked = checked, db = dbLine, lines = lines, bankTime = me.bankScan and (me.bankTime or "?") or nil, bankTodo = bankTodo }
   CharDumpDeleteList[UnitName("player") or "?"] = { time = date("%Y-%m-%d %H:%M"),
-    safe = #g.safe, junk = #g.junk, sell = #g.sell, check = #g.check, needed = #g.keep, db = indexState, lines = lines }
+    safe = #g.safe, junk = #g.junk, sell = #g.sell, check = #g.check, needed = #g.keep, bank = bankTodo,
+    db = indexState, lines = lines }
   if onListChanged then pcall(onListChanged) end
   return lines
 end
@@ -677,6 +714,11 @@ local function summaryTooltip(owner, hints)
     for _, kind in ipairs(KIND_ORDER) do
       local k, n = KIND[kind], #groups[kind]
       if n > 0 then GameTooltip:AddDoubleLine("|T" .. k.icon .. ":14|t " .. k.label, n, k.r, k.g, k.b, 1, 1, 1) end
+    end
+    if listInfo.bankTime then
+      GameTooltip:AddDoubleLine("In your bank (to clean up)", listInfo.bankTodo or 0, 0.8, 0.8, 0.8, 1, 1, 1)
+    else
+      GameTooltip:AddLine("Bank not checked yet - open your bank once", 0.6, 0.6, 0.6)
     end
     GameTooltip:AddLine((CM and "Checked against CMaNGOS" or "Checked")
       .. (indexState == "ready" and (CM and " + QuestieDB" or " against QuestieDB") or ""), 0.6, 0.6, 0.6)
@@ -806,19 +848,24 @@ local function makeRow(parent)
   r.why:SetWordWrap(false)
   r.why:SetTextColor(0.7, 0.7, 0.7)
   r:SetScript("OnEnter", function(self)
+    if not self.id or self.id == 0 then return end
     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
     GameTooltip:SetItemByID(self.id) -- the tooltip hook adds the full CharDump reason
     GameTooltip:Show()
   end)
   r:SetScript("OnLeave", function() GameTooltip:Hide() end)
   r:SetScript("OnClick", function(self)
-    if IsModifiedClick("CHATLINK") then
+    if self.id and self.id ~= 0 and IsModifiedClick("CHATLINK") then
       local getInfo = (C_Item and C_Item.GetItemInfo) or GetItemInfo
       local link = select(2, try(getInfo, self.id))
       if link then ChatEdit_InsertLink(link) end
     end
   end)
   return r
+end
+
+local function hex(k)
+  return string.format("|cff%02x%02x%02x", math.floor(k.r * 255 + 0.5), math.floor(k.g * 255 + 0.5), math.floor(k.b * 255 + 0.5))
 end
 
 renderList = function()
@@ -833,55 +880,84 @@ renderList = function()
   w.empty:SetShown(clean and true or false)
   if clean then y = 30 end
 
+  local function header(key, iconTex, text, r, g, b, extra)
+    nh = nh + 1
+    local h = w.headers[nh] or makeHeader(w.content)
+    w.headers[nh] = h
+    h.kind = key
+    h:ClearAllPoints()
+    h:SetPoint("TOPLEFT", 0, -y)
+    h:SetWidth(width)
+    h.toggle:SetTexture(isCollapsed(key) and "Interface\\Buttons\\UI-PlusButton-Up" or "Interface\\Buttons\\UI-MinusButton-Up")
+    h.icon:SetTexture(iconTex)
+    h.text:SetText(text)
+    h.text:SetTextColor(r, g, b)
+    h.extra:SetText(extra or "")
+    h:Show()
+    y = y + 24
+  end
+
+  local function row(e, whyText)
+    nr = nr + 1
+    local r = w.rows[nr] or makeRow(w.content)
+    w.rows[nr] = r
+    r.id = e.id
+    r:ClearAllPoints()
+    r:SetPoint("TOPLEFT", 0, -y)
+    r:SetWidth(width)
+    r.icon:SetTexture(itemIcon(e.id))
+    r.name:SetText(e.name .. (e.count > 1 and ("  |cffffffffx" .. e.count .. "|r") or ""))
+    local c = ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[e.quality or 1]
+    if c then r.name:SetTextColor(c.r, c.g, c.b) else r.name:SetTextColor(1, 1, 1) end
+    r.where:SetText(e.where)
+    r.why:SetText(whyText or "")
+    r:Show()
+    y = y + 33
+  end
+
+  local function junkWhy(e)
+    local p = vendorPrice(e.id) * (e.count or 1)
+    return p > 0 and ("vendor price " .. money(p)) or ""
+  end
+
   for _, kind in ipairs(KIND_ORDER) do
     local list = groups[kind]
     if #list > 0 then
       local k = KIND[kind]
-      nh = nh + 1
-      local h = w.headers[nh] or makeHeader(w.content)
-      w.headers[nh] = h
-      h.kind = kind
-      h:ClearAllPoints()
-      h:SetPoint("TOPLEFT", 0, -y)
-      h:SetWidth(width)
-      h.toggle:SetTexture(isCollapsed(kind) and "Interface\\Buttons\\UI-PlusButton-Up" or "Interface\\Buttons\\UI-MinusButton-Up")
-      h.icon:SetTexture(k.icon)
-      h.text:SetText(string.format("%s (%d)", k.label, #list))
-      h.text:SetTextColor(k.r, k.g, k.b)
       local total = 0
       if kind == "junk" then
         for _, e in ipairs(list) do total = total + vendorPrice(e.id) * (e.count or 1) end
       end
-      h.extra:SetText(total > 0 and money(total) or "")
-      h:Show()
-      y = y + 24
-
+      header(kind, k.icon, string.format("%s (%d)", k.label, #list), k.r, k.g, k.b, total > 0 and money(total) or nil)
       if not isCollapsed(kind) then
-        for _, e in ipairs(list) do
-          nr = nr + 1
-          local r = w.rows[nr] or makeRow(w.content)
-          w.rows[nr] = r
-          r.id = e.id
-          r:ClearAllPoints()
-          r:SetPoint("TOPLEFT", 0, -y)
-          r:SetWidth(width)
-          r.icon:SetTexture(itemIcon(e.id))
-          r.name:SetText(e.name .. (e.count > 1 and ("  |cffffffffx" .. e.count .. "|r") or ""))
-          local c = ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[e.quality or 1]
-          if c then r.name:SetTextColor(c.r, c.g, c.b) else r.name:SetTextColor(1, 1, 1) end
-          r.where:SetText(e.where)
-          if kind == "junk" then
-            local p = vendorPrice(e.id) * (e.count or 1)
-            r.why:SetText(p > 0 and ("vendor price " .. money(p)) or "")
-          else
-            r.why:SetText(e.why or "")
-          end
-          r:Show()
-          y = y + 33
-        end
+        for _, e in ipairs(list) do row(e, kind == "junk" and junkWhy(e) or e.why) end
       end
       y = y + 6
     end
+  end
+
+  -- The bank, in its own foldable section
+  if listInfo then
+    y = y + 6
+    local bankText
+    if listInfo.bankTime then
+      bankText = string.format("In your bank (%d) - checked %s", #groups.bank, listInfo.bankTime:sub(12))
+    else
+      bankText = "In your bank - open your bank once to check it"
+    end
+    header("bank", "Interface\\Icons\\INV_Misc_Bag_10", bankText, 0.85, 0.85, 0.85)
+    if listInfo.bankTime and not isCollapsed("bank") then
+      if #groups.bank == 0 then
+        row({ id = 0, name = "Nothing to clean up in your bank", count = 1, quality = 1, where = "" }, "")
+        w.rows[nr].icon:SetTexture("Interface\\RaidFrame\\ReadyCheck-Ready")
+      end
+      for _, e in ipairs(groups.bank) do
+        local k = KIND[e.kind]
+        local why = e.kind == "junk" and junkWhy(e) or e.why
+        row(e, hex(k) .. k.label .. "|r" .. ((why and why ~= "") and (" - " .. why) or ""))
+      end
+    end
+    y = y + 6
   end
   w.content:SetHeight(math.max(y, 1))
 
@@ -1158,7 +1234,7 @@ local function saveCharacter()
   pcall(buildDeleteList)
   local ok, err = pcall(snapshot)
   if ok then
-    print("|cff00ff00CharDump v11:|r saved (" .. #(CharDumpDB[key()].quests or {}) .. " quests). Now type /reload so the file is written to disk.")
+    print("|cff00ff00CharDump v12:|r saved (" .. #(CharDumpDB[key()].quests or {}) .. " quests). Now type /reload so the file is written to disk.")
   else
     print("|cffff0000CharDump error:|r " .. tostring(err))
   end

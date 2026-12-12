@@ -30,11 +30,21 @@ it. Each character gets its own list.
 
 ### The delete list
 
-- **Safe to delete**: leftovers from old quests, checked by hand.
-- **Grey junk**: any grey-quality item, sell it to a vendor.
-- **Sell, don't delete**: recipes, cards and old gear that are worth money.
-- **Probably leftover**: quest items that are not named in your current quests.
-  Some can still belong to an open quest, so check the tooltip first.
+If [Questie](https://github.com/Questie/Questie) is installed, CharDump looks every item up in
+**QuestieDB**, the quest and item database that comes with it, and checks each quest that uses the
+item against your character:
+
+| Section | Meaning |
+|---|---|
+| **Safe to delete** | Every quest that uses the item is finished, or is not for your race or class. The reason is shown next to the item. |
+| **Grey junk** | Grey-quality items: sell them to a vendor. |
+| **Sell, don't delete** | Recipes, cards and old gear that are worth money. |
+| **Check first** | A quest you haven't done yet still uses the item, or the item starts one. |
+| **Keep** | The item is needed for a quest in your quest log. |
+
+Without Questie, CharDump falls back to basic rules: a short hand-checked list of old quest
+leftovers, plus quest items that are not named in your current quests. The list says which mode it
+used. Keep Questie and QuestieDB up to date for the most accurate results.
 
 ### Delete list as a text file on your Desktop
 

@@ -50,7 +50,7 @@ end
 local function snapshot()
   local d = CharDumpDB[key()] or {}
   d.time = date("%Y-%m-%d %H:%M")
-  d.version = 8
+  d.version = 9
   d.name = UnitName("player")
   d.realm = GetRealmName()
   d.level = UnitLevel("player")
@@ -301,6 +301,125 @@ local function scanContainers(list)
   return out
 end
 
+-- ---------------------------------------------------------------------------
+-- QuestieDB: which quests use each item, checked against this character
+-- ---------------------------------------------------------------------------
+local QDB          -- the library, false when unavailable
+local itemQuests = {} -- [itemId] = { [questId] = "objective" | "used" | "given" | "needed" }
+local indexState = "none" -- none | building | ready | unavailable | failed
+local indexCount = 0
+
+local function getQDB()
+  if QDB ~= nil then return QDB or nil end
+  local lib
+  if type(GetLibQuestieDB) == "function" then
+    local ok, l = pcall(GetLibQuestieDB, 6, "CharDump") -- QuestieDB 1.1.12 and newer
+    lib = ok and l or nil
+  else
+    lib = _G.LibQuestieDB -- older QuestieDB
+  end
+  if type(lib) == "table" and type(lib.Quest) == "table" and type(lib.Item) == "table" then QDB = lib else QDB = false end
+  return QDB or nil
+end
+
+local function addRef(item, quest, why)
+  if type(item) ~= "number" or item == 0 then return end
+  local t = itemQuests[item]
+  if not t then t = {}; itemQuests[item] = t end
+  if not t[quest] then t[quest] = why end
+end
+
+local function indexQuest(lib, q)
+  local obj = try(lib.Quest.objectives, q)
+  if type(obj) == "table" then
+    for _, o in ipairs(obj[3] or {}) do addRef(o[1], q, "objective") end
+    for _, o in ipairs(obj[6] or {}) do addRef(o[3], q, "used") end
+  end
+  addRef(try(lib.Quest.sourceItemId, q), q, "given")
+  for _, it in ipairs(try(lib.Quest.requiredSourceItems, q) or {}) do addRef(it, q, "needed") end
+  for _, eo in ipairs(try(lib.Quest.extraObjectives, q) or {}) do
+    for _, ref in ipairs((type(eo) == "table" and eo[5]) or {}) do
+      if ref[1] == "item" then addRef(ref[2], q, "used") end
+    end
+  end
+end
+
+local function buildIndex(onDone)
+  local lib = getQDB()
+  if not lib then indexState = "unavailable"; onDone(); return end
+  local ok, ids = pcall(lib.Quest.GetAllIds)
+  if not ok or type(ids) ~= "table" then indexState = "failed"; CharDumpSettings.dbError = tostring(ids); onDone(); return end
+  indexState = "building"
+  itemQuests, indexCount = {}, #ids
+  local i = 1
+  local function step()
+    local ok2, err = pcall(function()
+      local stop = math.min(i + 299, #ids)
+      for k = i, stop do indexQuest(lib, ids[k]) end
+      i = stop + 1
+    end)
+    if not ok2 then indexState = "failed"; CharDumpSettings.dbError = tostring(err); onDone(); return end
+    if i <= #ids then C_Timer.After(0, step) else indexState = "ready"; CharDumpSettings.dbError = nil; onDone() end
+  end
+  C_Timer.After(0, step)
+end
+
+local function hasBit(mask, bitValue)
+  return math.floor(mask / bitValue) % 2 == 1 -- arithmetic, masks can exceed 32 bits
+end
+
+-- "active" (in your log), "done", "unavailable" (not for your race/class or locked out), "open"
+local function questStatus(q)
+  local QL = C_QuestLog or {}
+  if QL.IsOnQuest and try(QL.IsOnQuest, q) then return "active" end
+  if QL.GetLogIndexForQuestID and try(QL.GetLogIndexForQuestID, q) then return "active" end
+  if QL.IsQuestFlaggedCompleted and try(QL.IsQuestFlaggedCompleted, q) then return "done" end
+  local lib = getQDB()
+  local enum = lib and lib.Enum or {}
+  local races = try(lib.Quest.requiredRaces, q)
+  local raceId = select(3, UnitRace("player"))
+  local raceBit = enum.raceMaskById and raceId and enum.raceMaskById[raceId]
+  if type(races) == "number" and races > 0 and raceBit and not hasBit(races, raceBit) then return "unavailable" end
+  local classes = try(lib.Quest.requiredClasses, q)
+  local classBit = enum.classKeys and enum.classKeys[select(2, UnitClass("player")) or ""]
+  if type(classes) == "number" and classes > 0 and classBit and not hasBit(classes, classBit) then return "unavailable" end
+  for _, x in ipairs(try(lib.Quest.exclusiveTo, q) or {}) do
+    if QL.IsQuestFlaggedCompleted and try(QL.IsQuestFlaggedCompleted, x) then return "unavailable" end
+  end
+  return "open"
+end
+
+local function questLabel(q)
+  local lib = getQDB()
+  local name = lib and try(lib.Quest.name, q) or ("quest " .. q)
+  local lvl = lib and try(lib.Quest.questLevel, q)
+  return lvl and lvl > 0 and string.format("%s (lvl %d)", name, lvl) or name
+end
+
+-- Look an item up in QuestieDB. Returns nil when the database has no quest for it,
+-- otherwise verdict "keep" | "check" | "safe" and a reason.
+local function dbVerdict(itemId)
+  if indexState ~= "ready" then return nil end
+  local lib = getQDB()
+  local refs = {}
+  for q, why in pairs(itemQuests[itemId] or {}) do refs[q] = why end
+  local sq = try(lib.Item.startQuest, itemId)
+  if type(sq) == "number" and sq > 0 then refs[sq] = refs[sq] or "starts" end
+  for _, q in ipairs(try(lib.Item.relatedQuests, itemId) or {}) do refs[q] = refs[q] or "used" end
+  if next(refs) == nil then return nil end
+
+  local active, open, closed = {}, {}, {}
+  for q, why in pairs(refs) do
+    local st = questStatus(q)
+    if st == "active" then table.insert(active, questLabel(q))
+    elseif st == "open" then table.insert(open, questLabel(q) .. (why == "starts" and ", this item starts it" or ""))
+    else table.insert(closed, questLabel(q) .. (st == "done" and " - done" or " - not for you")) end
+  end
+  if #active > 0 then return "keep", "needed for " .. table.concat(active, ", ") end
+  if #open > 0 then return "check", "still used by a quest you haven't done: " .. table.concat(open, ", ") end
+  return "safe", "its quests are finished: " .. table.concat(closed, ", ")
+end
+
 local function myList()
   return CharDumpDeleteList[UnitName("player") or "?"]
 end
@@ -337,20 +456,31 @@ local function buildDeleteList()
   add(keyItems, "keyring")
   add(me.bankScan, "bank")
 
-  local safe, junk, sell, check = {}, {}, {}, {}
+  local safe, junk, sell, check, needed = {}, {}, {}, {}, {}
   for _, it in ipairs(order) do
     local label = it.name .. (it.count > 1 and (" x" .. it.count) or "") .. "  [" .. table.concat(it.whereOrder, " + ") .. "]"
+    local verdict, why = nil, nil
+    if not KEEP[it.id] then verdict, why = dbVerdict(it.id) end
+    local isQuestClass = (classOf(it.id) == 12 or it.isQuestItem)
     if KEEP[it.id] then
       -- keep
-    elseif SAFE[it.id] then
-      table.insert(safe, label)
+    elseif verdict == "keep" then
+      table.insert(needed, label .. "  (" .. why .. ")")
+    elseif verdict == "check" then
+      table.insert(check, label .. "  (" .. why .. ")")
     elseif SELL[it.id] then
       table.insert(sell, label .. "  (" .. SELL[it.id] .. ")")
+    elseif verdict == "safe" then
+      table.insert(safe, label .. "  (" .. why .. ")")
     elseif it.quality == 0 then
       table.insert(junk, label)
+    elseif SAFE[it.id] then
+      table.insert(safe, label .. "  (old quest leftover)")
+    elseif indexState == "ready" and isQuestClass and not it.startsQuest then
+      table.insert(safe, label .. "  (quest item that no quest in the database uses)")
     elseif it.startsQuest then
       table.insert(check, label .. "  (starts a quest you haven't picked up)")
-    elseif (classOf(it.id) == 12 or it.isQuestItem) and not qtext:find(it.name:lower(), 1, true) then
+    elseif isQuestClass and not qtext:find(it.name:lower(), 1, true) then
       table.insert(check, label .. "  (quest item, not named in your current quests)")
     end
   end
@@ -368,15 +498,25 @@ local function buildDeleteList()
   else
     table.insert(lines, "Checked: bags, keyring. Bank NOT checked yet - open your bank once to include it.")
   end
+  if indexState == "ready" then
+    table.insert(lines, string.format("Quest items checked against QuestieDB (%d quests).", indexCount))
+  elseif indexState == "building" then
+    table.insert(lines, "QuestieDB is still loading - basic rules for now, the list updates in a few seconds.")
+  elseif indexState == "failed" then
+    table.insert(lines, "QuestieDB gave an error - using basic rules. Updating Questie and QuestieDB may fix it.")
+  else
+    table.insert(lines, "QuestieDB not found - using basic rules. Install or update Questie for a safer list.")
+  end
   table.insert(lines, "")
-  section("SAFE TO DELETE (old quest leftovers):", safe)
+  section("SAFE TO DELETE:", safe)
   section("GREY JUNK (sell to any vendor):", junk)
   section("SELL, DON'T DELETE:", sell)
-  section("PROBABLY LEFTOVER - check the tooltip first:", check)
+  section("CHECK FIRST:", check)
+  section("KEEP - needed for a quest in your log:", needed)
   if #safe + #junk + #sell + #check == 0 then table.insert(lines, "Nothing to clean up - looking good!") end
 
   CharDumpDeleteList[UnitName("player") or "?"] = { time = date("%Y-%m-%d %H:%M"),
-    safe = #safe, junk = #junk, sell = #sell, check = #check, lines = lines }
+    safe = #safe, junk = #junk, sell = #sell, check = #check, needed = #needed, db = indexState, lines = lines }
   return lines
 end
 
@@ -446,7 +586,7 @@ local function saveCharacter()
   pcall(buildDeleteList)
   local ok, err = pcall(snapshot)
   if ok then
-    print("|cff00ff00CharDump v8:|r saved (" .. #(CharDumpDB[key()].quests or {}) .. " quests). Now type /reload so the file is written to disk.")
+    print("|cff00ff00CharDump v9:|r saved (" .. #(CharDumpDB[key()].quests or {}) .. " quests). Now type /reload so the file is written to disk.")
   else
     print("|cffff0000CharDump error:|r " .. tostring(err))
   end
@@ -503,6 +643,7 @@ local function createMinimapButton()
     if d and d.lines then
       GameTooltip:AddLine(string.format("%d safe to delete, %d grey junk, %d to sell, %d to check",
         d.safe or 0, d.junk or 0, d.sell or 0, d.check or 0), 1, 1, 1)
+      GameTooltip:AddLine(d.db == "ready" and "Checked against QuestieDB" or "QuestieDB not used (basic rules)", 0.6, 0.6, 0.6)
     end
     GameTooltip:AddLine(" ")
     GameTooltip:AddLine("|cffffff00Left-click:|r show/hide delete list", 0.8, 0.8, 0.8)
@@ -543,14 +684,18 @@ f:SetScript("OnEvent", function(_, event, name)
     bankOpen = false
   elseif event == "PLAYER_LOGIN" then
     pcall(createMinimapButton)
-  elseif event == "PLAYER_ENTERING_WORLD" then
-    C_Timer.After(5, function()
-      if pcall(buildDeleteList) and myList() and myList().lines then
-        local d = myList()
-        print(string.format("|cff00ff00CharDump:|r %d safe to delete, %d grey junk, %d to sell, %d to check. Type /chardump list",
-          d.safe or 0, d.junk or 0, d.sell or 0, d.check or 0))
-      end
+    C_Timer.After(3, function()
+      buildIndex(function()
+        if pcall(buildDeleteList) and myList() and myList().lines then
+          local d = myList()
+          local src = indexState == "ready" and "QuestieDB" or "basic rules"
+          print(string.format("|cff00ff00CharDump|r (%s): %d safe to delete, %d grey junk, %d to sell, %d to check. Click the minimap button.",
+            src, d.safe or 0, d.junk or 0, d.sell or 0, d.check or 0))
+        end
+      end)
     end)
+  elseif event == "PLAYER_ENTERING_WORLD" then
+    C_Timer.After(5, function() pcall(buildDeleteList) end)
   elseif event == "BAG_UPDATE_DELAYED" or event == "QUEST_LOG_UPDATE" then
     refreshSoon()
   elseif name == "CharDump" then

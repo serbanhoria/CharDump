@@ -1,0 +1,42 @@
+name: Release
+
+# Push a tag like v10 and this builds CharDump.zip and publishes it as a GitHub release.
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build CharDump.zip
+        run: tools/package.sh "$GITHUB_REF_NAME" CharDump.zip
+
+      - name: Check the zip has one CharDump folder with the addon files
+        run: |
+          unzip -l CharDump.zip
+          test "$(unzip -Z1 CharDump.zip | cut -d/ -f1 | sort -u)" = "CharDump"
+          unzip -Z1 CharDump.zip | grep -qx "CharDump/CharDump.toc"
+          unzip -Z1 CharDump.zip | grep -qx "CharDump/CharDump.lua"
+          unzip -Z1 CharDump.zip | grep -qx "CharDump/CharDumpData.lua"
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" CharDump.zip \
+            --title "CharDump $GITHUB_REF_NAME" \
+            --notes "## Install
+
+          1. Download **CharDump.zip** below (not \"Source code\").
+          2. Unzip it into \`World of Warcraft\\_forever_\\Interface\\AddOns\\\`. It contains one folder, \`CharDump\`, so nothing needs renaming.
+          3. Restart the game.
+
+          See the README for how to use it." \
+            --generate-notes

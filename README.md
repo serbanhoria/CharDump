@@ -6,11 +6,22 @@ bag, bank and keyring items you can safely delete or sell.
 
 ## Install
 
-1. Download this repository (green **Code** button, then **Download ZIP**) or a release zip.
-2. Put the folder in `World of Warcraft\_forever_\Interface\AddOns\`.
-3. **The folder must be named exactly `CharDump`.** GitHub's ZIP download names it
-   `CharDump-main`, so rename it.
+1. Open the [latest release](https://github.com/serbanhoria/CharDump/releases/latest).
+2. Under **Assets**, download **CharDump.zip**. (Not "Source code": that one has a folder named
+   `CharDump-<version>` with extra files, and WoW only loads the addon from a folder named exactly
+   `CharDump`.)
+3. Unzip it into `World of Warcraft\_forever_\Interface\AddOns\`. The zip contains one folder,
+   `CharDump`, so you end up with `...\Interface\AddOns\CharDump\CharDump.toc`.
 4. Restart the game. If it shows as out of date, tick **Load out of date AddOns** in the AddOns list.
+
+To update, delete the old `CharDump` folder and unzip the new release in its place. Your saved
+data is kept: it lives in the `WTF` folder, not in the addon folder.
+
+### Publishing a new version (maintainers)
+
+Push a tag that starts with `v`, for example `git tag v11 && git push origin v11`. The
+[Release workflow](.github/workflows/release.yml) builds `CharDump.zip` with `tools/package.sh`,
+checks it, and publishes the release. To build the zip locally, run `tools/package.sh`.
 
 ## Use
 

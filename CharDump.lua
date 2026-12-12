@@ -50,7 +50,7 @@ end
 local function snapshot()
   local d = CharDumpDB[key()] or {}
   d.time = date("%Y-%m-%d %H:%M")
-  d.version = 10
+  d.version = 11
   d.name = UnitName("player")
   d.realm = GetRealmName()
   d.level = UnitLevel("player")
@@ -508,6 +508,12 @@ local function myList()
   return CharDumpDeleteList[UnitName("player") or "?"]
 end
 
+-- Result of the last scan, used by the window, tooltips and bag icons
+local groups = { safe = {}, junk = {}, sell = {}, check = {}, keep = {} }
+local verdictById = {} -- [itemId] = { kind = "safe" | "junk" | "sell" | "check" | "keep", why = "..." }
+local listInfo         -- { checked, db, lines } once a scan has run
+local onListChanged    -- set further down: refreshes the window and bag icons
+
 local function buildDeleteList()
   local qtext = questText()
   local me = CharDumpDB[key()] or {}
@@ -540,9 +546,14 @@ local function buildDeleteList()
   add(keyItems, "keyring")
   add(me.bankScan, "bank")
 
-  local safe, junk, sell, check, needed = {}, {}, {}, {}, {}
+  local g = { safe = {}, junk = {}, sell = {}, check = {}, keep = {} }
+  local byId = {}
+  local function put(kind, it, why)
+    table.insert(g[kind], { id = it.id, name = it.name, count = it.count, quality = it.quality,
+      where = table.concat(it.whereOrder, " + "), why = why })
+    byId[it.id] = { kind = kind, why = why }
+  end
   for _, it in ipairs(order) do
-    local label = it.name .. (it.count > 1 and (" x" .. it.count) or "") .. "  [" .. table.concat(it.whereOrder, " + ") .. "]"
     local verdict, why, used = nil, nil, nil
     if not KEEP[it.id] then verdict, why, used = dbVerdict(it.id) end
     if why then why = why .. " [" .. used .. "]" end
@@ -555,110 +566,578 @@ local function buildDeleteList()
     if KEEP[it.id] then
       -- keep
     elseif verdict == "keep" then
-      table.insert(needed, label .. "  (" .. why .. ")")
+      put("keep", it, why)
     elseif verdict == "check" then
-      table.insert(check, label .. "  (" .. why .. ")")
+      put("check", it, why)
     elseif SELL[it.id] then
-      table.insert(sell, label .. "  (" .. SELL[it.id] .. ")")
+      put("sell", it, SELL[it.id] == "vendor" and "sell to a vendor" or "sell on the Auction House")
     elseif verdict == "safe" then
-      table.insert(safe, label .. "  (" .. why .. ")")
+      put("safe", it, why)
     elseif it.quality == 0 then
-      table.insert(junk, label)
+      put("junk", it, "grey item - sell to any vendor")
     elseif SAFE[it.id] then
-      table.insert(safe, label .. "  (old quest leftover)")
+      put("safe", it, "old quest leftover")
     elseif isQuestClass and not it.startsQuest and (indexState == "ready" or knownToCM) then
-      table.insert(safe, label .. "  (quest item that no quest in the database uses)")
+      put("safe", it, "quest item that no quest in the database uses")
     elseif it.startsQuest then
-      table.insert(check, label .. "  (starts a quest you haven't picked up)")
+      put("check", it, "starts a quest you haven't picked up")
     elseif isQuestClass and not qtext:find(it.name:lower(), 1, true) then
-      table.insert(check, label .. "  (quest item, not named in your current quests)")
+      put("check", it, "quest item, not named in your current quests")
     end
+  end
+
+  local checked, dbLine
+  if me.bankScan then
+    checked = "Checked: bags, keyring, bank (bank as of " .. (me.bankTime or "?") .. " - open your bank to refresh)"
+  else
+    checked = "Checked: bags, keyring. Bank NOT checked yet - open your bank once to include it."
+  end
+  if indexState == "ready" then
+    dbLine = string.format("Also checked against QuestieDB (%d quests, includes WoW Forever quests).", indexCount)
+  elseif indexState == "building" then
+    dbLine = "QuestieDB is still loading - the list updates in a few seconds."
+  elseif indexState == "failed" then
+    dbLine = "QuestieDB gave an error - new WoW Forever quests are not checked. Updating Questie may fix it."
+  else
+    dbLine = "QuestieDB not found - new WoW Forever quests are not checked. Install Questie for those."
+  end
+  if CM then
+    dbLine = "Built-in database: " .. (CM.source or "CMaNGOS Classic-DB") .. " (original Classic quests).\n" .. dbLine
   end
 
   local lines = {}
-  local function section(title, list)
-    if #list == 0 then return end
+  local function section(title, kind)
+    if #g[kind] == 0 then return end
     table.insert(lines, title)
-    for _, l in ipairs(list) do table.insert(lines, "  - " .. l) end
+    for _, e in ipairs(g[kind]) do
+      table.insert(lines, "  - " .. e.name .. (e.count > 1 and (" x" .. e.count) or "") .. "  [" .. e.where .. "]"
+        .. (kind ~= "junk" and ("  (" .. e.why .. ")") or ""))
+    end
     table.insert(lines, "")
   end
   table.insert(lines, (UnitName("player") or "?") .. " - delete list - " .. date("%Y-%m-%d %H:%M"))
-  if me.bankScan then
-    table.insert(lines, "Checked: bags, keyring, bank (bank as of " .. (me.bankTime or "?") .. " - open your bank to refresh)")
-  else
-    table.insert(lines, "Checked: bags, keyring. Bank NOT checked yet - open your bank once to include it.")
-  end
-  if CM then
-    table.insert(lines, "Built-in database: " .. (CM.source or "CMaNGOS Classic-DB") .. " (original Classic quests).")
-  end
-  if indexState == "ready" then
-    table.insert(lines, string.format("Also checked against QuestieDB (%d quests, includes WoW Forever quests).", indexCount))
-  elseif indexState == "building" then
-    table.insert(lines, "QuestieDB is still loading - the list updates in a few seconds.")
-  elseif indexState == "failed" then
-    table.insert(lines, "QuestieDB gave an error - new WoW Forever quests are not checked. Updating Questie may fix it.")
-  else
-    table.insert(lines, "QuestieDB not found - new WoW Forever quests are not checked. Install Questie for those.")
-  end
+  table.insert(lines, checked)
+  for l in dbLine:gmatch("[^\n]+") do table.insert(lines, l) end
   table.insert(lines, "")
-  section("SAFE TO DELETE:", safe)
-  section("GREY JUNK (sell to any vendor):", junk)
-  section("SELL, DON'T DELETE:", sell)
-  section("CHECK FIRST:", check)
-  section("KEEP - needed for a quest in your log:", needed)
-  if #safe + #junk + #sell + #check == 0 then table.insert(lines, "Nothing to clean up - looking good!") end
+  section("SAFE TO DELETE:", "safe")
+  section("GREY JUNK (sell to any vendor):", "junk")
+  section("SELL, DON'T DELETE:", "sell")
+  section("CHECK FIRST:", "check")
+  section("KEEP - needed for a quest in your log:", "keep")
+  if #g.safe + #g.junk + #g.sell + #g.check == 0 then table.insert(lines, "Nothing to clean up - looking good!") end
 
+  groups, verdictById, listInfo = g, byId, { checked = checked, db = dbLine, lines = lines }
   CharDumpDeleteList[UnitName("player") or "?"] = { time = date("%Y-%m-%d %H:%M"),
-    safe = #safe, junk = #junk, sell = #sell, check = #check, needed = #needed, db = indexState, lines = lines }
+    safe = #g.safe, junk = #g.junk, sell = #g.sell, check = #g.check, needed = #g.keep, db = indexState, lines = lines }
+  if onListChanged then pcall(onListChanged) end
   return lines
 end
 
+-- ---------------------------------------------------------------------------
+-- How each verdict looks (window, tooltips, bag icons)
+-- ---------------------------------------------------------------------------
+local KIND = {
+  safe  = { label = "Safe to delete",           r = 0.40, g = 1.00, b = 0.40, icon = "Interface\\Buttons\\UI-GroupLoot-Pass-Up" },
+  junk  = { label = "Grey junk",                r = 0.62, g = 0.62, b = 0.62, icon = "Interface\\MoneyFrame\\UI-CopperIcon" },
+  sell  = { label = "Sell, don't delete",       r = 1.00, g = 0.82, b = 0.00, icon = "Interface\\MoneyFrame\\UI-GoldIcon" },
+  check = { label = "Check first",              r = 1.00, g = 0.55, b = 0.20, icon = "Interface\\RaidFrame\\ReadyCheck-Waiting" },
+  keep  = { label = "Keep - quest in your log", r = 0.45, g = 0.75, b = 1.00, icon = "Interface\\GossipFrame\\ActiveQuestIcon" },
+}
+local KIND_ORDER = { "safe", "junk", "sell", "check", "keep" }
+
+local function itemIcon(id)
+  local getInstant = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
+  local icon = getInstant and select(5, try(getInstant, id))
+  return icon or "Interface\\Icons\\INV_Misc_QuestionMark"
+end
+
+local function vendorPrice(id)
+  local getInfo = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+  if not getInfo then return 0 end
+  local r = { pcall(getInfo, id) } -- not try(): it only passes on 8 values, the price is the 11th
+  return (r[1] and r[12]) or 0
+end
+
+local function money(copper)
+  if GetCoinTextureString then return GetCoinTextureString(copper) end
+  return string.format("%.2fg", copper / 10000)
+end
+
+local function isCollapsed(kind)
+  local c = CharDumpSettings.collapsed
+  if c and c[kind] ~= nil then return c[kind] end
+  return kind == "keep" -- "keep" starts folded: nothing to do there
+end
+
+-- Counts per section, for the minimap and bag buttons
+local function summaryTooltip(owner, hints)
+  GameTooltip:SetOwner(owner, "ANCHOR_LEFT")
+  GameTooltip:AddLine("CharDump")
+  if listInfo then
+    for _, kind in ipairs(KIND_ORDER) do
+      local k, n = KIND[kind], #groups[kind]
+      if n > 0 then GameTooltip:AddDoubleLine("|T" .. k.icon .. ":14|t " .. k.label, n, k.r, k.g, k.b, 1, 1, 1) end
+    end
+    GameTooltip:AddLine((CM and "Checked against CMaNGOS" or "Checked")
+      .. (indexState == "ready" and (CM and " + QuestieDB" or " against QuestieDB") or ""), 0.6, 0.6, 0.6)
+  end
+  if hints then
+    GameTooltip:AddLine(" ")
+    for _, h in ipairs(hints) do GameTooltip:AddLine(h, 0.8, 0.8, 0.8) end
+  end
+  GameTooltip:Show()
+end
+
+-- ---------------------------------------------------------------------------
+-- Item tooltips: one CharDump line on any item you own (bags, bank, links)
+-- ---------------------------------------------------------------------------
+local function addTooltipInfo(tt, itemId)
+  local v = itemId and verdictById[itemId]
+  if not v then return end
+  local k = KIND[v.kind]
+  tt:AddLine("|T" .. k.icon .. ":14|t CharDump: " .. k.label, k.r, k.g, k.b)
+  if v.kind ~= "junk" and v.why then tt:AddLine(v.why, 0.75, 0.75, 0.75, true) end
+end
+
+do
+  local hooked = false
+  if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and Enum.TooltipDataType then
+    hooked = pcall(TooltipDataProcessor.AddTooltipPostCall, Enum.TooltipDataType.Item, function(tt, data)
+      if tt == GameTooltip or tt == ItemRefTooltip then pcall(addTooltipInfo, tt, data and data.id) end
+    end)
+  end
+  if not hooked then
+    for _, tt in ipairs({ GameTooltip, ItemRefTooltip }) do
+      pcall(tt.HookScript, tt, "OnTooltipSetItem", function(self)
+        local _, link = self:GetItem()
+        pcall(addTooltipInfo, self, link and tonumber(link:match("item:(%d+)")))
+      end)
+    end
+  end
+end
+
+-- ---------------------------------------------------------------------------
+-- Sell grey junk at a vendor (12 per click: the buyback tab holds 12)
+-- ---------------------------------------------------------------------------
+local merchantOpen = false
+
+local function sellJunk()
+  if not merchantOpen then print("|cff00ff00CharDump:|r open a vendor first.") return end
+  local use = (C_Container and C_Container.UseContainerItem) or UseContainerItem
+  local sold, left, total = 0, 0, 0
+  for _, bag in ipairs(BAGS) do
+    for slot = 1, (try(numSlots, bag) or 0) do
+      local info = C_Container and C_Container.GetContainerItemInfo and try(C_Container.GetContainerItemInfo, bag, slot)
+      local v = info and info.itemID and verdictById[info.itemID]
+      if v and v.kind == "junk" and info.quality == 0 and not info.hasNoValue and not info.isLocked then
+        if sold < 12 then
+          if pcall(use, bag, slot) then
+            sold = sold + 1
+            total = total + vendorPrice(info.itemID) * (info.stackCount or 1)
+          end
+        else
+          left = left + 1
+        end
+      end
+    end
+  end
+  if sold == 0 then
+    print("|cff00ff00CharDump:|r no grey junk to sell.")
+  else
+    print(string.format("|cff00ff00CharDump:|r sold %d grey item%s for %s.%s", sold, sold == 1 and "" or "s", money(total),
+      left > 0 and (" " .. left .. " left - click Sell junk again.") or ""))
+  end
+end
+
+-- ---------------------------------------------------------------------------
+-- The cleanup window
+-- ---------------------------------------------------------------------------
 local listWin
+local renderList
+local LIST_HINT = "Hover for details, Shift-click to link"
+
+local function makeHeader(parent)
+  local h = CreateFrame("Button", nil, parent)
+  h:SetHeight(22)
+  local bg = h:CreateTexture(nil, "BACKGROUND")
+  bg:SetAllPoints()
+  bg:SetColorTexture(1, 1, 1, 0.07)
+  local hl = h:CreateTexture(nil, "HIGHLIGHT")
+  hl:SetAllPoints()
+  hl:SetColorTexture(1, 1, 1, 0.08)
+  h.toggle = h:CreateTexture(nil, "ARTWORK")
+  h.toggle:SetSize(14, 14)
+  h.toggle:SetPoint("LEFT", 4, 0)
+  h.icon = h:CreateTexture(nil, "ARTWORK")
+  h.icon:SetSize(16, 16)
+  h.icon:SetPoint("LEFT", h.toggle, "RIGHT", 4, 0)
+  h.text = h:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  h.text:SetPoint("LEFT", h.icon, "RIGHT", 6, 0)
+  h.extra = h:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  h.extra:SetPoint("RIGHT", -6, 0)
+  h:SetScript("OnClick", function(self)
+    CharDumpSettings.collapsed = CharDumpSettings.collapsed or {}
+    CharDumpSettings.collapsed[self.kind] = not isCollapsed(self.kind)
+    renderList()
+  end)
+  return h
+end
+
+local function makeRow(parent)
+  local r = CreateFrame("Button", nil, parent)
+  r:SetHeight(32)
+  local hl = r:CreateTexture(nil, "HIGHLIGHT")
+  hl:SetAllPoints()
+  hl:SetColorTexture(1, 1, 1, 0.08)
+  r.icon = r:CreateTexture(nil, "ARTWORK")
+  r.icon:SetSize(26, 26)
+  r.icon:SetPoint("LEFT", 6, 0)
+  r.where = r:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+  r.where:SetPoint("TOPRIGHT", -6, -4)
+  r.name = r:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  r.name:SetPoint("TOPLEFT", r.icon, "TOPRIGHT", 6, 0)
+  r.name:SetPoint("RIGHT", r.where, "LEFT", -6, 0)
+  r.name:SetJustifyH("LEFT")
+  r.name:SetWordWrap(false)
+  r.why = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  r.why:SetPoint("BOTTOMLEFT", r.icon, "BOTTOMRIGHT", 6, 0)
+  r.why:SetPoint("RIGHT", -6, 0)
+  r.why:SetJustifyH("LEFT")
+  r.why:SetWordWrap(false)
+  r.why:SetTextColor(0.7, 0.7, 0.7)
+  r:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:SetItemByID(self.id) -- the tooltip hook adds the full CharDump reason
+    GameTooltip:Show()
+  end)
+  r:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  r:SetScript("OnClick", function(self)
+    if IsModifiedClick("CHATLINK") then
+      local getInfo = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+      local link = select(2, try(getInfo, self.id))
+      if link then ChatEdit_InsertLink(link) end
+    end
+  end)
+  return r
+end
+
+renderList = function()
+  local w = listWin
+  if not w then return end
+  for _, h in ipairs(w.headers) do h:Hide() end
+  for _, r in ipairs(w.rows) do r:Hide() end
+  local width = w.content:GetWidth()
+  local y, nh, nr = 0, 0, 0
+
+  local clean = listInfo and (#groups.safe + #groups.junk + #groups.sell + #groups.check == 0)
+  w.empty:SetShown(clean and true or false)
+  if clean then y = 30 end
+
+  for _, kind in ipairs(KIND_ORDER) do
+    local list = groups[kind]
+    if #list > 0 then
+      local k = KIND[kind]
+      nh = nh + 1
+      local h = w.headers[nh] or makeHeader(w.content)
+      w.headers[nh] = h
+      h.kind = kind
+      h:ClearAllPoints()
+      h:SetPoint("TOPLEFT", 0, -y)
+      h:SetWidth(width)
+      h.toggle:SetTexture(isCollapsed(kind) and "Interface\\Buttons\\UI-PlusButton-Up" or "Interface\\Buttons\\UI-MinusButton-Up")
+      h.icon:SetTexture(k.icon)
+      h.text:SetText(string.format("%s (%d)", k.label, #list))
+      h.text:SetTextColor(k.r, k.g, k.b)
+      local total = 0
+      if kind == "junk" then
+        for _, e in ipairs(list) do total = total + vendorPrice(e.id) * (e.count or 1) end
+      end
+      h.extra:SetText(total > 0 and money(total) or "")
+      h:Show()
+      y = y + 24
+
+      if not isCollapsed(kind) then
+        for _, e in ipairs(list) do
+          nr = nr + 1
+          local r = w.rows[nr] or makeRow(w.content)
+          w.rows[nr] = r
+          r.id = e.id
+          r:ClearAllPoints()
+          r:SetPoint("TOPLEFT", 0, -y)
+          r:SetWidth(width)
+          r.icon:SetTexture(itemIcon(e.id))
+          r.name:SetText(e.name .. (e.count > 1 and ("  |cffffffffx" .. e.count .. "|r") or ""))
+          local c = ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[e.quality or 1]
+          if c then r.name:SetTextColor(c.r, c.g, c.b) else r.name:SetTextColor(1, 1, 1) end
+          r.where:SetText(e.where)
+          if kind == "junk" then
+            local p = vendorPrice(e.id) * (e.count or 1)
+            r.why:SetText(p > 0 and ("vendor price " .. money(p)) or "")
+          else
+            r.why:SetText(e.why or "")
+          end
+          r:Show()
+          y = y + 33
+        end
+      end
+      y = y + 6
+    end
+  end
+  w.content:SetHeight(math.max(y, 1))
+
+  if listInfo then
+    w.status:SetText(listInfo.checked .. "\n" .. listInfo.db)
+    w.text = table.concat(listInfo.lines, "\n")
+  else
+    w.status:SetText("Bags not loaded yet - try again in a moment.")
+    w.text = ""
+  end
+  if w.textView:IsShown() then w.eb:SetText(w.text) end
+  w.sellBtn:SetEnabled(merchantOpen and #groups.junk > 0)
+end
+
+local function createWindow()
+  local w = CreateFrame("Frame", "CharDumpListFrame", UIParent, "BasicFrameTemplateWithInset")
+  w:SetSize(440, 500)
+  w:SetPoint("CENTER")
+  w:SetMovable(true)
+  w:SetClampedToScreen(true)
+  w:EnableMouse(true)
+  w:RegisterForDrag("LeftButton")
+  w:SetScript("OnDragStart", w.StartMoving)
+  w:SetScript("OnDragStop", w.StopMovingOrSizing)
+  w:SetFrameStrata("DIALOG")
+  local title = w:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+  title:SetPoint("TOP", 0, -5)
+  title:SetText("CharDump - bag cleanup")
+  w.headers, w.rows = {}, {}
+
+  -- list view
+  local sf = CreateFrame("ScrollFrame", "CharDumpListScroll", w, "UIPanelScrollFrameTemplate")
+  sf:SetPoint("TOPLEFT", 10, -30)
+  sf:SetPoint("BOTTOMRIGHT", -30, 78)
+  local content = CreateFrame("Frame", nil, sf)
+  content:SetSize(396, 1)
+  sf:SetScrollChild(content)
+  w.listView, w.content = sf, content
+  w.empty = content:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+  w.empty:SetPoint("TOPLEFT", 6, -6)
+  w.empty:SetText("|cff66ff66Nothing to clean up - looking good!|r")
+
+  -- text view, for copying
+  local tsf = CreateFrame("ScrollFrame", "CharDumpTextScroll", w, "UIPanelScrollFrameTemplate")
+  tsf:SetPoint("TOPLEFT", 12, -30)
+  tsf:SetPoint("BOTTOMRIGHT", -30, 78)
+  local eb = CreateFrame("EditBox", nil, tsf)
+  eb:SetMultiLine(true)
+  eb:SetFontObject(ChatFontNormal)
+  eb:SetWidth(390)
+  eb:SetAutoFocus(false)
+  eb:SetScript("OnEscapePressed", function() eb:ClearFocus(); w:Hide() end)
+  eb:SetScript("OnEditFocusLost", function() eb:HighlightText(0, 0) end)
+  eb:SetScript("OnTextChanged", function(self, user) if user then self:SetText(w.text or "") end end) -- read-only
+  tsf:SetScrollChild(eb)
+  tsf:Hide()
+  w.textView, w.eb = tsf, eb
+
+  w.status = w:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+  w.status:SetPoint("BOTTOMLEFT", 14, 38)
+  w.status:SetPoint("RIGHT", w, "RIGHT", -14, 0)
+  w.status:SetJustifyH("LEFT")
+
+  local sell = CreateFrame("Button", nil, w, "UIPanelButtonTemplate")
+  sell:SetSize(110, 22)
+  sell:SetPoint("BOTTOMLEFT", 12, 10)
+  sell:SetText("Sell junk")
+  if sell.SetMotionScriptsWhileDisabled then sell:SetMotionScriptsWhileDisabled(true) end
+  sell:SetScript("OnClick", function() sellJunk() end)
+  sell:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:AddLine("Sell grey junk")
+    GameTooltip:AddLine(merchantOpen and "Sells up to 12 at a time, so you can still buy any of them back."
+      or "Open a vendor window first.", 0.8, 0.8, 0.8, true)
+    GameTooltip:Show()
+  end)
+  sell:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  w.sellBtn = sell
+
+  local copy = CreateFrame("Button", nil, w, "UIPanelButtonTemplate")
+  copy:SetSize(110, 22)
+  copy:SetPoint("LEFT", sell, "RIGHT", 6, 0)
+  copy:SetText("Copy as text")
+  w.hint = w:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+  w.hint:SetPoint("LEFT", copy, "RIGHT", 8, 0)
+  w.hint:SetPoint("RIGHT", w, "RIGHT", -12, 0)
+  w.hint:SetJustifyH("LEFT")
+  w.hint:SetText(LIST_HINT)
+  copy:SetScript("OnClick", function(self)
+    if w.textView:IsShown() then
+      w.textView:Hide()
+      w.listView:Show()
+      self:SetText("Copy as text")
+      w.hint:SetText(LIST_HINT)
+    else
+      w.listView:Hide()
+      w.textView:Show()
+      w.eb:SetText(w.text or "")
+      w.eb:SetFocus()
+      w.eb:HighlightText()
+      self:SetText("Back to list")
+      w.hint:SetText("Press Ctrl+C to copy")
+    end
+  end)
+
+  table.insert(UISpecialFrames, "CharDumpListFrame")
+  listWin = w
+end
+
 local function showList()
   if listWin and listWin:IsShown() then listWin:Hide() return end
-  local lines = buildDeleteList() or (myList() and myList().lines) or { "Bags not loaded yet - try again." }
-  local ok = pcall(function()
-    if not listWin then
-      listWin = CreateFrame("Frame", "CharDumpListFrame", UIParent, "BasicFrameTemplateWithInset")
-      listWin:SetSize(480, 440)
-      listWin:SetPoint("CENTER")
-      listWin:SetMovable(true)
-      listWin:EnableMouse(true)
-      listWin:RegisterForDrag("LeftButton")
-      listWin:SetScript("OnDragStart", listWin.StartMoving)
-      listWin:SetScript("OnDragStop", listWin.StopMovingOrSizing)
-      listWin:SetFrameStrata("DIALOG")
-      local title = listWin:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-      title:SetPoint("TOP", 0, -5)
-      title:SetText("CharDump - items you can clean up")
-      local sf = CreateFrame("ScrollFrame", nil, listWin, "UIPanelScrollFrameTemplate")
-      sf:SetPoint("TOPLEFT", 12, -30)
-      sf:SetPoint("BOTTOMRIGHT", -32, 40)
-      local sel = CreateFrame("Button", nil, listWin, "UIPanelButtonTemplate")
-      sel:SetSize(120, 22)
-      sel:SetPoint("BOTTOMLEFT", 12, 10)
-      sel:SetText("Select all")
-      local hint = listWin:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-      hint:SetPoint("LEFT", sel, "RIGHT", 8, 0)
-      hint:SetText("then press Ctrl+C to copy")
-      sel:SetScript("OnClick", function() listWin.eb:SetFocus(); listWin.eb:HighlightText() end)
-      local eb = CreateFrame("EditBox", nil, sf)
-      eb:SetMultiLine(true)
-      eb:SetFontObject(ChatFontNormal)
-      eb:SetWidth(420)
-      eb:SetAutoFocus(false)
-      eb:SetScript("OnEscapePressed", function() eb:ClearFocus(); listWin:Hide() end)
-      eb:SetScript("OnEditFocusLost", function() eb:HighlightText(0, 0) end)
-      eb:SetScript("OnTextChanged", function(self, user) if user then self:SetText(listWin.text or "") end end) -- read-only
-      sf:SetScrollChild(eb)
-      listWin.eb = eb
-      table.insert(UISpecialFrames, "CharDumpListFrame")
-    end
-    listWin.text = table.concat(lines, "\n")
-    listWin.eb:SetText(listWin.text)
+  pcall(buildDeleteList)
+  local ok, err = pcall(function()
+    if not listWin then createWindow() end
+    renderList()
     listWin:Show()
   end)
-  if not ok then for _, l in ipairs(lines) do print(l) end end
+  if not ok then
+    print("|cffff0000CharDump window error:|r " .. tostring(err))
+    for _, l in ipairs((listInfo and listInfo.lines) or (myList() and myList().lines) or {}) do print(l) end
+  end
+end
+
+-- ---------------------------------------------------------------------------
+-- Baganator: icons on bag items and a CharDump button in the backpack footer
+-- ---------------------------------------------------------------------------
+local baganatorButton
+local lastSignature
+
+if Baganator and Baganator.API then
+  if Baganator.API.RegisterCornerWidget then
+    pcall(Baganator.API.RegisterCornerWidget, "CharDump: delete / sell / check", "chardump",
+      function(tex, details)
+        local v = details and details.itemID and verdictById[details.itemID]
+        if not v or v.kind == "junk" then return false end -- Baganator already marks grey junk
+        tex:SetTexture(KIND[v.kind].icon)
+        return true
+      end,
+      function(itemButton)
+        local tex = itemButton:CreateTexture(nil, "OVERLAY", nil, 7)
+        tex:SetSize(14, 14)
+        return tex
+      end,
+      { corner = "top_left", priority = 1 })
+  end
+  if Baganator.API.RegisterRegion then
+    pcall(function()
+      local b = CreateFrame("Button", "CharDumpBaganatorButton", UIParent, "BaganatorTooltipIconButtonTemplate")
+      b.Icon = b:CreateTexture(nil, "ARTWORK")
+      b.Icon:SetTexture("Interface\\Icons\\INV_Misc_Note_01")
+      b.Icon:SetSize(16, 16)
+      b.Icon:SetPoint("CENTER")
+      b.count = b:CreateFontString(nil, "OVERLAY", "NumberFontNormalSmall")
+      b.count:SetPoint("BOTTOMRIGHT", -2, 2)
+      if Baganator.Skins and Baganator.Skins.AddFrame then pcall(Baganator.Skins.AddFrame, "IconButton", b) end
+      b:SetScript("OnClick", function() showList() end)
+      b:SetScript("OnEnter", function(self) summaryTooltip(self, { "|cffffff00Click:|r show/hide the cleanup list" }) end)
+      b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+      Baganator.API.RegisterRegion("CharDump", "chardump", "backpack", "bottom_left", b)
+      baganatorButton = b
+    end)
+  end
+end
+
+-- ---------------------------------------------------------------------------
+-- Default Blizzard bags (when Baganator is not installed): same corner icons
+-- ---------------------------------------------------------------------------
+local useBlizzardBags = not (Baganator and Baganator.API)
+
+local function paintButton(btn, bag)
+  local info = bag and C_Container and C_Container.GetContainerItemInfo and try(C_Container.GetContainerItemInfo, bag, btn:GetID())
+  local v = info and info.itemID and verdictById[info.itemID]
+  local tex = btn.CharDumpIcon
+  if v then
+    if not tex then
+      tex = btn:CreateTexture(nil, "OVERLAY", nil, 7)
+      tex:SetSize(14, 14)
+      tex:SetPoint("TOPLEFT", 2, -2)
+      btn.CharDumpIcon = tex
+    end
+    tex:SetTexture(KIND[v.kind].icon)
+    tex:Show()
+  elseif tex then
+    tex:Hide()
+  end
+end
+
+-- Newer bag frames (one combined bag or one per bag) list their buttons;
+-- older ones name them "ContainerFrameNItemM".
+local function updateBlizzardBag(frame)
+  if not frame then return end
+  if frame.EnumerateValidItems or frame.Items then
+    local function one(btn)
+      paintButton(btn, btn.GetBagID and btn:GetBagID() or btn:GetParent():GetID())
+    end
+    if frame.EnumerateValidItems then
+      for _, btn in frame:EnumerateValidItems() do one(btn) end
+    else
+      for _, btn in ipairs(frame.Items) do if btn:IsShown() then one(btn) end end
+    end
+  elseif frame.GetName and frame:GetName() then
+    local name, bag = frame:GetName(), frame:GetID()
+    for i = 1, (frame.size or 0) do
+      local btn = _G[name .. "Item" .. i]
+      if btn then paintButton(btn, bag) end
+    end
+  end
+end
+
+local function blizzardBagFrames()
+  local frames = { ContainerFrameCombinedBags }
+  local i = 1
+  while _G["ContainerFrame" .. i] do
+    frames[#frames + 1] = _G["ContainerFrame" .. i]
+    i = i + 1
+  end
+  return frames
+end
+
+local function updateAllBlizzardBags()
+  for _, frame in ipairs(blizzardBagFrames()) do
+    if frame:IsShown() then pcall(updateBlizzardBag, frame) end
+  end
+end
+
+if useBlizzardBags then
+  local hooked = false
+  for _, frame in ipairs(blizzardBagFrames()) do
+    if frame.UpdateItems then
+      hooksecurefunc(frame, "UpdateItems", function(self) pcall(updateBlizzardBag, self) end)
+      hooked = true
+    end
+  end
+  if not hooked and type(ContainerFrame_Update) == "function" then
+    hooksecurefunc("ContainerFrame_Update", function(frame) pcall(updateBlizzardBag, frame) end)
+  end
+end
+
+-- Called after every scan
+onListChanged = function()
+  if listWin and listWin:IsShown() then pcall(renderList) end
+  if useBlizzardBags then updateAllBlizzardBags() end
+  if baganatorButton then
+    local n = #groups.safe + #groups.junk
+    baganatorButton.count:SetText(n > 0 and n or "")
+  end
+  local parts = {}
+  for id, v in pairs(verdictById) do parts[#parts + 1] = id .. v.kind end
+  table.sort(parts)
+  local sig = table.concat(parts, ",")
+  if sig ~= lastSignature then
+    lastSignature = sig
+    if Baganator and Baganator.API and Baganator.API.RequestItemButtonsRefresh then
+      pcall(Baganator.API.RequestItemButtonsRefresh)
+    end
+  end
 end
 
 local pending = false
@@ -679,7 +1158,7 @@ local function saveCharacter()
   pcall(buildDeleteList)
   local ok, err = pcall(snapshot)
   if ok then
-    print("|cff00ff00CharDump v10:|r saved (" .. #(CharDumpDB[key()].quests or {}) .. " quests). Now type /reload so the file is written to disk.")
+    print("|cff00ff00CharDump v11:|r saved (" .. #(CharDumpDB[key()].quests or {}) .. " quests). Now type /reload so the file is written to disk.")
   else
     print("|cffff0000CharDump error:|r " .. tostring(err))
   end
@@ -730,19 +1209,11 @@ local function createMinimapButton()
   end)
   mmButton:SetScript("OnDragStop", function(self) self:SetScript("OnUpdate", nil) end)
   mmButton:SetScript("OnEnter", function(self)
-    GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-    GameTooltip:AddLine("CharDump")
-    local d = myList()
-    if d and d.lines then
-      GameTooltip:AddLine(string.format("%d safe to delete, %d grey junk, %d to sell, %d to check",
-        d.safe or 0, d.junk or 0, d.sell or 0, d.check or 0), 1, 1, 1)
-      GameTooltip:AddLine("Checked against CMaNGOS" .. (d.db == "ready" and " + QuestieDB" or ""), 0.6, 0.6, 0.6)
-    end
-    GameTooltip:AddLine(" ")
-    GameTooltip:AddLine("|cffffff00Left-click:|r show/hide delete list", 0.8, 0.8, 0.8)
-    GameTooltip:AddLine("|cffffff00Right-click:|r save character (then /reload)", 0.8, 0.8, 0.8)
-    GameTooltip:AddLine("|cffffff00Drag:|r move this button", 0.8, 0.8, 0.8)
-    GameTooltip:Show()
+    summaryTooltip(self, {
+      "|cffffff00Left-click:|r show/hide the cleanup list",
+      "|cffffff00Right-click:|r save character (then /reload)",
+      "|cffffff00Drag:|r move this button",
+    })
   end)
   mmButton:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
@@ -763,6 +1234,8 @@ f:RegisterEvent("PLAYER_ENTERING_WORLD")
 f:RegisterEvent("PLAYER_LOGIN")
 f:RegisterEvent("BAG_UPDATE_DELAYED")
 f:RegisterEvent("QUEST_LOG_UPDATE")
+f:RegisterEvent("MERCHANT_SHOW")
+f:RegisterEvent("MERCHANT_CLOSED")
 f:SetScript("OnEvent", function(_, event, name)
   if event == "BANKFRAME_OPENED" then
     bankOpen = true
@@ -791,6 +1264,9 @@ f:SetScript("OnEvent", function(_, event, name)
     C_Timer.After(5, function() pcall(buildDeleteList) end)
   elseif event == "BAG_UPDATE_DELAYED" or event == "QUEST_LOG_UPDATE" then
     refreshSoon()
+  elseif event == "MERCHANT_SHOW" or event == "MERCHANT_CLOSED" then
+    merchantOpen = (event == "MERCHANT_SHOW")
+    if listWin and listWin:IsShown() then pcall(renderList) end
   elseif name == "CharDump" then
     if type(CharDumpDeleteList) ~= "table" or CharDumpDeleteList.lines then CharDumpDeleteList = {} end -- old single-character format
     for k, v in pairs(CharDumpDB) do

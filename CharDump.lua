@@ -50,7 +50,7 @@ end
 local function snapshot()
   local d = CharDumpDB[key()] or {}
   d.time = date("%Y-%m-%d %H:%M")
-  d.version = 13
+  d.version = 14
   d.name = UnitName("player")
   d.realm = GetRealmName()
   d.level = UnitLevel("player")
@@ -707,7 +707,11 @@ local function vendorPrice(id)
 end
 
 local function money(copper)
-  if GetCoinTextureString then return GetCoinTextureString(copper) end
+  local fmt = (C_CurrencyInfo and C_CurrencyInfo.GetCoinTextureString) or GetCoinTextureString
+  if fmt then
+    local ok, text = pcall(fmt, copper)
+    if ok and text then return text end
+  end
   return string.format("%.2fg", copper / 10000)
 end
 
@@ -899,7 +903,9 @@ local function openMap(uiMapId)
 end
 
 -- Same steps Questie uses on WoW Forever: select the quest, then let the game open its map.
-local function openInQuestLog(q)
+-- (On Forever the quest log is a panel of the world map; opening its details from addon code
+-- breaks the map in combat, so the quest is only selected there.)
+local function openInQuestLog(q, label)
   if blockedHere() then return end
   local QL = C_QuestLog or {}
   if QL.SetSelectedQuest then
@@ -908,6 +914,13 @@ local function openInQuestLog(q)
     if (not uiMapId or uiMapId == 0) and QL.GetNextWaypoint then uiMapId = try(QL.GetNextWaypoint, q) end
     if not uiMapId or uiMapId == 0 then uiMapId = C_Map and C_Map.GetBestMapForUnit and try(C_Map.GetBestMapForUnit, "player") end
     openMap(uiMapId)
+    C_Timer.After(0.3, function()
+      -- On Forever the quest log is a side panel of the map; it is hidden on a full-screen map or when
+      -- you closed it. Opening it from addon code breaks the map in combat, so ask instead: L shows it.
+      if QuestMapFrame and WorldMapFrame and WorldMapFrame:IsShown() and not QuestMapFrame:IsShown() then
+        print("|cff00ff00CharDump:|r " .. (label or "The quest") .. " is selected in your quest log - press |cffffff00L|r to see it next to the map.")
+      end
+    end)
   elseif QuestLogFrame and GetQuestLogIndexByID and QuestLog_SetSelection then
     local index = try(GetQuestLogIndexByID, q)
     if index and index > 0 then
@@ -937,23 +950,103 @@ local function canPin()
   return (TomTom and TomTom.AddWaypoint) or (C_Map and C_Map.SetUserWaypoint and UiMapPoint and UiMapPoint.CreateFromCoordinates)
 end
 
+-- Put a link into the chat box (ChatFrameUtil on Forever; the old names are deprecated aliases)
+local function insertLink(link)
+  local CFU = ChatFrameUtil
+  local insert = (CFU and CFU.InsertLink) or ChatEdit_InsertLink
+  if insert and insert(link) then return end
+  local open = (CFU and CFU.OpenChat) or ChatFrame_OpenChat
+  if open then open(link) end
+end
+
 local function linkQuest(q, label)
   local name = label:gsub(" %(lvl %d+%)$", "")
   local lvl = tonumber(label:match("%(lvl (%d+)%)$")) or 0
   local link = string.format("|cffffff00|Hquest:%d:%d|h[%s]|h|r", q, lvl, name)
-  if not (ChatEdit_InsertLink and ChatEdit_InsertLink(link)) and ChatFrame_OpenChat then ChatFrame_OpenChat(link) end
+  insertLink(link)
 end
 
 local MAX_QUESTS = 15
 
+-- Objectives of a quest in the log, finished ones in green
+local function objectivesOf(q)
+  local out = {}
+  local QL = C_QuestLog or {}
+  for _, o in ipairs((QL.GetQuestObjectives and try(QL.GetQuestObjectives, q)) or {}) do
+    if o.text and o.text ~= "" then
+      table.insert(out, (o.finished and "|cff66ff66" or "|cffffffff") .. o.text .. "|r")
+    end
+  end
+  return out
+end
+
+-- Quests with the same name and status (e.g. the city "A Donation of Runecloth" quests) share one line
+local function groupQuests(quests)
+  local groups, byKey = {}, {}
+  for _, q in ipairs(quests or {}) do
+    local k = q.label .. "|" .. q.status
+    local g = byKey[k]
+    if not g then
+      g = { label = q.label, status = q.status, quests = {} }
+      byKey[k] = g
+      table.insert(groups, g)
+    end
+    g.starts = g.starts or q.starts
+    table.insert(g.quests, q)
+  end
+  return groups
+end
+
+local function whereText(st)
+  if not st then return nil end
+  if st.byItem then return "from the item " .. st.who end
+  if not st.zone then return st.who end
+  if st.inside then return st.who .. ", inside " .. st.zone end
+  return string.format("%s, %s (%.0f, %.0f)", st.who, st.zone, st.x or 0, st.y or 0)
+end
+
+local function groupLine(g)
+  return g.label .. (#g.quests > 1 and (" |cffffffffx" .. #g.quests .. "|r") or "") .. " - " .. STATUS_TEXT[g.status]
+    .. (g.starts and " |cff999999(this item starts it)|r" or "")
+end
+
 -- Plain-text version, used in chat when the game has no context menus
 local function printQuests(itemName, v)
-  print("|cff00ff00CharDump:|r " .. itemName .. (v.quests and #v.quests > 0 and " is connected to:" or " - no connected quest found."))
-  for i, q in ipairs(v.quests or {}) do
-    if i > MAX_QUESTS then print("  ... and " .. (#v.quests - MAX_QUESTS) .. " more") break end
-    local st = q.status ~= "done" and questStart(q.id)
-    print("  " .. q.label .. " - " .. STATUS_TEXT[q.status] .. (st and ("  (" .. startText(st) .. ")") or ""))
+  local groups = groupQuests(v.quests)
+  print("|cff00ff00CharDump:|r " .. itemName .. (#groups > 0 and " is connected to:" or " - no connected quest found."))
+  for i, g in ipairs(groups) do
+    if i > MAX_QUESTS then print("  ... and " .. (#groups - MAX_QUESTS) .. " more") break end
+    print("  " .. groupLine(g))
+    if g.status == "active" then
+      for _, line in ipairs(objectivesOf(g.quests[1].id)) do print("      " .. line) end
+    elseif g.status == "open" then
+      for _, q in ipairs(g.quests) do
+        local st = questStart(q.id)
+        if st then print("      Quest giver: " .. whereText(st)) end
+      end
+    end
   end
+end
+
+-- The actions for one quest
+local function fillActions(m, q, st, whereInLabel)
+  if q.status == "active" then
+    for _, line in ipairs(objectivesOf(q.id)) do m:CreateTitle(line) end
+    m:CreateButton("Show on map (selects it in your quest log)", function() openInQuestLog(q.id, q.label) end)
+  elseif q.status == "open" then
+    st = st or questStart(q.id)
+    if st then
+      if not whereInLabel then m:CreateTitle("Quest giver: " .. whereText(st)) end
+      if st.uiMapId and not st.inside then
+        m:CreateButton("Show on map", function() showStartOnMap(st) end)
+        if canPin() then m:CreateButton("Set a waypoint", function() pinStart(st, st.who) end) end
+      end
+    else
+      m:CreateTitle(indexState == "ready" and "|cff999999Quest giver location unknown.|r"
+        or "|cff999999Quest giver location needs Questie.|r")
+    end
+  end
+  m:CreateButton("Link quest in chat", function() linkQuest(q.id, q.label) end)
 end
 
 local function openQuestMenu(owner, itemId, itemName)
@@ -962,36 +1055,37 @@ local function openQuestMenu(owner, itemId, itemName)
   if not (MenuUtil and MenuUtil.CreateContextMenu) then printQuests(itemName, v) return end
   MenuUtil.CreateContextMenu(owner, function(_, root)
     root:CreateTitle(itemName)
-    local quests = v.quests or {}
-    if #quests == 0 then
+    local groups = groupQuests(v.quests)
+    if #groups == 0 then
       root:CreateTitle("|cff999999No quest in the databases uses this item.|r")
       if v.why then root:CreateTitle("|cff999999" .. v.why .. "|r") end
       return
     end
-    for i, q in ipairs(quests) do
+    for i, g in ipairs(groups) do
       if i > MAX_QUESTS then
-        root:CreateTitle(string.format("|cff999999... and %d more|r", #quests - MAX_QUESTS))
+        root:CreateTitle(string.format("|cff999999... and %d more|r", #groups - MAX_QUESTS))
         break
       end
-      local sub = root:CreateButton(q.label .. " - " .. STATUS_TEXT[q.status] .. (q.starts and " |cff999999(this item starts it)|r" or ""))
-      if q.status == "active" then
-        sub:CreateButton("Open in quest log", function() openInQuestLog(q.id) end)
-      elseif q.status ~= "done" then
-        local st = questStart(q.id)
-        if st then
-          sub:CreateTitle(startText(st))
-          if st.uiMapId and not st.inside then
-            sub:CreateButton("Show on map", function() showStartOnMap(st) end)
-            if canPin() then sub:CreateButton("Set a waypoint", function() pinStart(st, st.who) end) end
-          end
-        else
-          sub:CreateTitle("|cff999999Quest giver location needs Questie.|r")
+      local sub = root:CreateButton(groupLine(g))
+      if #g.quests == 1 or g.status ~= "open" then
+        -- done or not for you: one line is enough
+        fillActions(sub, g.quests[1])
+      else
+        -- one entry per quest, named after its quest giver
+        local list = {}
+        for _, q in ipairs(g.quests) do
+          local st = questStart(q.id)
+          table.insert(list, { q = q, st = st, text = st and whereText(st) or (g.label .. " (#" .. q.id .. ")") })
+        end
+        table.sort(list, function(a, b) return a.text < b.text end)
+        for _, e in ipairs(list) do
+          fillActions(sub:CreateButton(e.text), e.q, e.st, e.st ~= nil)
         end
       end
-      sub:CreateButton("Link quest in chat", function() linkQuest(q.id, q.label) end)
     end
   end)
 end
+
 -- ---------------------------------------------------------------------------
 -- The cleanup window
 -- ---------------------------------------------------------------------------
@@ -1064,7 +1158,7 @@ local function makeRow(parent)
     elseif IsModifiedClick("CHATLINK") then
       local getInfo = (C_Item and C_Item.GetItemInfo) or GetItemInfo
       local link = select(2, try(getInfo, self.id))
-      if link then ChatEdit_InsertLink(link) end
+      if link then insertLink(link) end
     end
   end)
   return r
@@ -1441,7 +1535,7 @@ local function saveCharacter()
   pcall(buildDeleteList)
   local ok, err = pcall(snapshot)
   if ok then
-    print("|cff00ff00CharDump v13:|r saved (" .. #(CharDumpDB[key()].quests or {}) .. " quests). Now type /reload so the file is written to disk.")
+    print("|cff00ff00CharDump v14:|r saved (" .. #(CharDumpDB[key()].quests or {}) .. " quests). Now type /reload so the file is written to disk.")
   else
     print("|cffff0000CharDump error:|r " .. tostring(err))
   end

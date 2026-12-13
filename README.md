@@ -55,7 +55,11 @@ CharDump is also in the game's addon menu next to the minimap.
 **Right-click any item** in the window to see the quests it is connected to, each with its level and
 your status: in your quest log, not done yet, done, or not for your race or class. From there:
 
-- **Open in quest log** for a quest you have (selects it and opens its map).
+- For a quest in your log: its **objectives and progress**, and **Show on map**, which selects the quest
+  in your quest log and opens its map. On WoW Forever the quest log is a side panel of the world map;
+  if it is hidden (full-screen map, or you closed it), press **L** to see the selected quest.
+- Quests with the same name, like the city *A Donation of Runecloth* quests, share one line that
+  opens to each quest giver.
 - **Quest giver** name, zone and coordinates for a quest you haven't done, with **Show on map** and
   **Set a waypoint** (a TomTom arrow if TomTom is installed, otherwise the game's map pin).
 - **Link quest in chat**.
@@ -128,6 +132,8 @@ Windows may show a "protect your PC" warning the first time: click *More info*, 
 | `Make-DeleteList.ps1` | Desktop helper (PowerShell) |
 | `*.bat` | Double-click launchers for the helper |
 | `tools/build_cmangos_data.py` | Rebuilds `CharDumpData.lua` |
+| `tools/check_wow_api.py` | Checks that every game API CharDump uses exists in a client version |
+| `tools/package.sh` | Builds the release zip |
 
 ## Rebuilding the built-in database
 
@@ -138,6 +144,19 @@ Windows may show a "protect your PC" warning the first time: click *More info*, 
    python3 tools/build_cmangos_data.py --mysql "mariadb -uroot" --db classicmangos \
        --source "CMaNGOS classic-db <commit>" > CharDumpData.lua
    ```
+
+## Checking against a new game version
+
+Blizzard's interface code for WoW Forever is mirrored on GitHub
+([Gethe/wow-ui-source](https://github.com/Gethe/wow-ui-source/tree/forever)) together with an API list
+generated from the client ([Ketho/BlizzardInterfaceResources](https://github.com/Ketho/BlizzardInterfaceResources/tree/forever)).
+After a game patch, check that everything CharDump calls still exists:
+
+```bash
+git clone --depth 1 --branch forever https://github.com/Ketho/BlizzardInterfaceResources /tmp/bir
+git clone --depth 1 --branch forever https://github.com/Gethe/wow-ui-source /tmp/ui
+python3 tools/check_wow_api.py /tmp/bir /tmp/ui
+```
 
 ## License and credits
 
